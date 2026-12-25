@@ -1,0 +1,131 @@
+# Mupen64Plus-Next — Viewport / Split-Screen Detection CI
+#
+# NOTE: this repository's primary CI is GitLab CI (.gitlab-ci.yml, using the
+# libretro-infrastructure templates). This GitHub Actions workflow is added to
+# validate the new N64 split-screen / viewport detection subsystem:
+#
+#   1. unit-tests        — build & run the standalone viewport unit tests.
+#   2. build-linux-x64   — compile the full libretro core (compilation-regression
+#                          check for the integration) and publish the .so.
+#   3. build-android-arm64 — cross-compile the new subsystem for
+#                          aarch64-linux-android (best-effort arm64 check).
+#
+# IMPORTANT / KNOWN LIMITATION: a full Android **ARM64 core** build is not
+# supported by this repository's Makefile. The `android` target hardcodes the
+# 32-bit toolchain (`arm-linux-androideabi-gcc`) and `-march=armv7-a`, and
+# `custom/android/` ships no aarch64 sysroot (see Makefile, android section).
+# The Android job below therefore compiles the *new detection subsystem* for
+# arm64 (a real Android/NDK toolchain compile of the added code) rather than
+# pretending the whole core cross-compiles for arm64. Full-core arm64 remains
+# future work.
+
+name: Viewport Detection CI
+
+on:
+  push:
+    branches:
+      - n64-game-viewport-detection
+      - develop
+  pull_request:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viewport-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Viewport unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build & run unit tests
+        working-directory: viewport/tests
+        run: |
+          make clean || true
+          make test
+
+  build-linux-x64:
+    name: Build Linux x64 core
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm build-essential
+
+      - name: Build libretro core (unix / x86_64)
+        run: |
+          make platform=unix -j"$(nproc)"
+          ls -la *.so || true
+
+      - name: Upload core artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mupen64plus_next_libretro_linux_x64
+          path: "*.so"
+          if-no-files-found: error
+
+  build-android-arm64:
+    name: Android ARM64 subsystem cross-compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-ndk@v1
+        with:
+          ndk-version: "26.1.10909125"
+          add-immediate-path: true
+
+      - name: Cross-compile viewport subsystem for aarch64-linux-android
+        run: |
+          set -euo pipefail
+          # Locate the NDK root (the setup action exposes it in several ways).
+          NDK_ROOT="${ANDROID_NDK_HOME:-${ANDROID_NDK:-${NDK}}}"
+          if [ -z "${NDK_ROOT}" ] || [ ! -d "${NDK_ROOT}" ]; then
+            NDK_ROOT="$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | head -n1 || true)"
+          fi
+          echo "NDK_ROOT=${NDK_ROOT}"
+          test -n "${NDK_ROOT}"
+          CLANG_BIN="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="${CLANG_BIN}/aarch64-linux-android21-clang"
+          CXX="${CLANG_BIN}/aarch64-linux-android21-clang++"
+          test -x "${CC}" || { echo "NDK clang not found at ${CC}"; exit 1; }
+
+          mkdir -p arm64-out
+          for f in viewport/viewport_id.c \
+                   viewport/viewport_profiles.c \
+                   viewport/viewport_detect.c \
+                   viewport/viewport_api.c; do
+            echo "== ${CC} ${f}"
+            "${CC}" -std=c11 -O2 -Wall -Wextra -Werror \
+              -Iviewport -c "${f}" -o "arm64-out/$(basename "${f}" .c).arm64.o"
+          done
+          echo "== ${CXX} GLideN64/src/ViewportDetector.cpp"
+          "${CXX}" -std=c++11 -O2 -Wall -Wextra -Werror \
+            -Iviewport -IGLideN64/src \
+            -c GLideN64/src/ViewportDetector.cpp \
+            -o arm64-out/ViewportDetector.arm64.o
+
+          echo "Android ARM64 cross-compilation of the viewport subsystem: OK"
+          ls -la arm64-out
+          file arm64-out/*.o || true
+
+      - name: Upload arm64 objects
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewport-arm64-objects
+          path: arm64-out/*.o
+          if-no-files-found: error
