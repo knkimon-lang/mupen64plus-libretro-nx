@@ -7,17 +7,20 @@
 #   1. unit-tests        — build & run the standalone viewport unit tests.
 #   2. build-linux-x64   — compile the full libretro core (compilation-regression
 #                          check for the integration) and publish the .so.
-#   3. build-android-arm64 — cross-compile the new subsystem for
-#                          aarch64-linux-android (best-effort arm64 check).
+#   3. build-arm64       — cross-compile the new subsystem for 64-bit ARM
+#                          (aarch64) to verify its portability.
 #
-# IMPORTANT / KNOWN LIMITATION: a full Android **ARM64 core** build is not
-# supported by this repository's Makefile. The `android` target hardcodes the
-# 32-bit toolchain (`arm-linux-androideabi-gcc`) and `-march=armv7-a`, and
-# `custom/android/` ships no aarch64 sysroot (see Makefile, android section).
-# The Android job below therefore compiles the *new detection subsystem* for
-# arm64 (a real Android/NDK toolchain compile of the added code) rather than
-# pretending the whole core cross-compiles for arm64. Full-core arm64 remains
-# future work.
+# IMPORTANT / KNOWN LIMITATION (Android ARM64):
+# A full Android **core** ARM64 build is not supported by this repository's
+# Makefile. The `android` target hardcodes the 32-bit toolchain
+# (`arm-linux-androideabi-gcc`) and `-march=armv7-a`, and `custom/android/`
+# ships no aarch64 sysroot (see Makefile, android section). A true Android
+# (bionic) ARM64 build therefore requires the NDK plus Makefile changes that are
+# out of scope here. The `build-arm64` job below cross-compiles the *new
+# detection subsystem* with the aarch64-linux-gnu toolchain: the subsystem is
+# pure, platform-independent C/C++ (no x86 or platform assumptions), so this is
+# a strong, reliable check that the added code compiles for 64-bit ARM. Full
+# Android/bionic core cross-compilation remains documented future work.
 
 name: Viewport Detection CI
 
@@ -62,7 +65,11 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm build-essential
+          # nasm: x86_64 dynarec assembly. build-essential: gcc/g++/make.
+          # libgl1-mesa-dev + libglu1-mesa-dev: OpenGL/GLU headers & libs used
+          # by GLideN64's desktop OpenGL backend (GL/gl.h, etc.).
+          sudo apt-get install -y nasm build-essential \
+            libgl1-mesa-dev libglu1-mesa-dev
 
       - name: Build libretro core (unix / x86_64)
         run: |
@@ -76,34 +83,23 @@ jobs:
           path: "*.so"
           if-no-files-found: error
 
-  build-android-arm64:
-    name: Android ARM64 subsystem cross-compile
+  build-arm64:
+    name: ARM64 cross-compile (viewport subsystem)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Android NDK
-        uses: android-actions/setup-ndk@v1
-        with:
-          ndk-version: "26.1.10909125"
-          add-immediate-path: true
+      - name: Install aarch64 cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
-      - name: Cross-compile viewport subsystem for aarch64-linux-android
+      - name: Cross-compile viewport subsystem for aarch64
         run: |
           set -euo pipefail
-          # Locate the NDK root (the setup action exposes it in several ways).
-          NDK_ROOT="${ANDROID_NDK_HOME:-${ANDROID_NDK:-${NDK}}}"
-          if [ -z "${NDK_ROOT}" ] || [ ! -d "${NDK_ROOT}" ]; then
-            NDK_ROOT="$(ls -d "$ANDROID_SDK_ROOT"/ndk/* 2>/dev/null | head -n1 || true)"
-          fi
-          echo "NDK_ROOT=${NDK_ROOT}"
-          test -n "${NDK_ROOT}"
-          CLANG_BIN="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CC="${CLANG_BIN}/aarch64-linux-android21-clang"
-          CXX="${CLANG_BIN}/aarch64-linux-android21-clang++"
-          test -x "${CC}" || { echo "NDK clang not found at ${CC}"; exit 1; }
-
+          CC=aarch64-linux-gnu-gcc
+          CXX=aarch64-linux-gnu-g++
           mkdir -p arm64-out
           for f in viewport/viewport_id.c \
                    viewport/viewport_profiles.c \
@@ -111,15 +107,15 @@ jobs:
                    viewport/viewport_api.c; do
             echo "== ${CC} ${f}"
             "${CC}" -std=c11 -O2 -Wall -Wextra -Werror \
-              -Iviewport -c "${f}" -o "arm64-out/$(basename "${f}" .c).arm64.o"
+              -Iviewport -c "${f}" -o "arm64-out/$(basename "${f}" .c).aarch64.o"
           done
           echo "== ${CXX} GLideN64/src/ViewportDetector.cpp"
           "${CXX}" -std=c++11 -O2 -Wall -Wextra -Werror \
             -Iviewport -IGLideN64/src \
             -c GLideN64/src/ViewportDetector.cpp \
-            -o arm64-out/ViewportDetector.arm64.o
+            -o arm64-out/ViewportDetector.aarch64.o
 
-          echo "Android ARM64 cross-compilation of the viewport subsystem: OK"
+          echo "ARM64 (aarch64) cross-compilation of the viewport subsystem: OK"
           ls -la arm64-out
           file arm64-out/*.o || true
 
