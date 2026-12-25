@@ -655,18 +655,18 @@ void vp_process_frame(const vp_frame_input_t *in)
    s->frame_counter++;
 
    /* 1. Validate + dedup candidate rects reported by the video plugin. */
-   vp_rect_t rects[VP_MAX_VIEWPORTS];
+   vp_rect_t rects[VP_MAX_INPUT_RECTS];
    unsigned n_rects = vp_detect_filter_rects(in->rects, in->rect_count,
                                              in->out_width, in->out_height,
-                                             rects, VP_MAX_VIEWPORTS);
+                                             rects, VP_MAX_INPUT_RECTS);
 
    /* 2. Separate real viewport candidates from full-screen background/clear
     *    rects. A full-screen clear (>= 85% coverage) is not a player viewport;
     *    counting it would create false THREE_PLAYER / CUSTOM results. */
    const float out_area_f = (in->out_width > 0 && in->out_height > 0)
                             ? (float)in->out_width * (float)in->out_height : 0.0f;
-   vp_rect_t viewports[VP_MAX_VIEWPORTS];
-   unsigned n_viewports = 0;
+   vp_rect_t partials[VP_MAX_INPUT_RECTS];
+   unsigned n_partials = 0;
    unsigned n_fullscreen = 0;
 
    for (unsigned i = 0; i < n_rects; ++i)
@@ -675,8 +675,48 @@ void vp_process_frame(const vp_frame_input_t *in)
                      ((float)rect_area(&rects[i]) / out_area_f >= 0.85f);
       if (is_full)
          n_fullscreen++;
-      else if (n_viewports < VP_MAX_VIEWPORTS)
-         viewports[n_viewports++] = rects[i];
+      else if (n_partials < VP_MAX_INPUT_RECTS)
+         partials[n_partials++] = rects[i];
+   }
+
+   /* If more partial rects than viewports were reported (e.g. a large HUD that
+    * was not suppressed as an overlay), keep the largest ones: gameplay
+    * viewports dominate the screen area. */
+   vp_rect_t viewports[VP_MAX_VIEWPORTS];
+   unsigned n_viewports = 0;
+   if (n_partials <= VP_MAX_VIEWPORTS)
+   {
+      for (unsigned i = 0; i < n_partials; ++i)
+         viewports[i] = partials[i];
+      n_viewports = n_partials;
+   }
+   else
+   {
+      bool used[VP_MAX_INPUT_RECTS];
+      for (unsigned i = 0; i < VP_MAX_INPUT_RECTS; ++i)
+         used[i] = false;
+      for (unsigned k = 0; k < VP_MAX_VIEWPORTS; ++k)
+      {
+         unsigned best = VP_MAX_INPUT_RECTS;
+         int64_t best_area = -1;
+         for (unsigned i = 0; i < n_partials; ++i)
+         {
+            if (used[i])
+               continue;
+            int64_t a = (int64_t)partials[i].width * (int64_t)partials[i].height;
+            if (a > best_area)
+            {
+               best_area = a;
+               best = i;
+            }
+         }
+         if (best < VP_MAX_INPUT_RECTS)
+         {
+            used[best] = true;
+            viewports[k] = partials[best];
+         }
+      }
+      n_viewports = VP_MAX_VIEWPORTS;
    }
 
    /* 3. Classify this frame from the viewport candidates only. */

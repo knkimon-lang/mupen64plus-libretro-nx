@@ -99,6 +99,12 @@ typedef enum {
 
 #define VP_MAX_VIEWPORTS 4
 
+/* Maximum number of candidate rectangles the video plugin may report per
+ * frame. Larger than VP_MAX_VIEWPORTS so that full-screen clears, HUDs and
+ * overlays can be present alongside the real viewports; the subsystem filters
+ * these down to at most VP_MAX_VIEWPORTS gameplay viewports. */
+#define VP_MAX_INPUT_RECTS 16
+
 typedef struct {
    int32_t x, y;          /* Top-left corner, in output (VI) pixels. */
    int32_t width, height; /* Size, in output (VI) pixels. */
@@ -161,12 +167,12 @@ typedef struct {
  * temporal tracking per frame, with no pixel access and no allocation.
  */
 typedef struct {
-   /* Distinct candidate viewport rectangles observed this frame, in output
-    * (VI) pixel coordinates. The plugin should already have filtered obvious
-    * tiny/HUD rects, but the subsystem re-validates defensively. Up to
-    * VP_MAX_VIEWPORTS entries are used; extra entries are ignored. */
+   /* Distinct candidate rectangles observed this frame, in output (VI) pixel
+    * coordinates. May include full-screen clears, HUDs and overlays in
+    * addition to the real viewports; the subsystem filters and classifies
+    * them. Up to VP_MAX_INPUT_RECTS entries are inspected. */
    uint8_t   rect_count;
-   vp_rect_t rects[VP_MAX_VIEWPORTS];
+   vp_rect_t rects[VP_MAX_INPUT_RECTS];
 
    /* Output framebuffer (VI) dimensions in pixels. Used to compute area
     * fractions and to normalize coordinates. 0 means "unknown". */

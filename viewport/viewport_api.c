@@ -16,15 +16,23 @@
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
 
-/* Reset all detector state to a neutral snapshot, preserving the enabled
- * flag. Profiles are managed separately (vp_profiles_init). */
+/* Reset all detector state to a neutral snapshot. The enabled flag and the
+ * game identity (plus its cached profile) are preserved, so a core reset of
+ * the same ROM does not lose identification. Profiles are managed separately
+ * (vp_profiles_init). */
 static void vp_state_reset(void)
 {
    vp_state_t *s = &g_vp_state;
    bool enabled = s->enabled;
+   vp_game_info_t game = s->game;
+   bool game_info_set = s->game_info_set;
+   const vp_profile_t *profile = s->profile;
 
    memset(s, 0, sizeof(*s));
    s->enabled = enabled;
+   s->game = game;
+   s->game_info_set = game_info_set;
+   s->profile = profile;
 
    s->result.layout = VP_LAYOUT_UNKNOWN;
    s->result.status = VP_STATUS_UNKNOWN;
@@ -32,6 +40,7 @@ static void vp_state_reset(void)
    s->result.confidence = 0.0f;
    s->result.evidence = 0;
    s->result.isolation_safe = false;
+   s->result.game = game;
    for (int i = 0; i < 4; ++i)
       s->result.player_to_viewport[i] = VP_PLAYER_UNKNOWN;
 }
