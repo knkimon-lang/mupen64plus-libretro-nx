@@ -46,6 +46,10 @@ m64p_error close_disk(void);
 
 extern int g_rom_size;
 
+/* Database match type for the currently loaded ROM (see rom.c):
+ *   0 = no match, 1 = CRC-only match (modified/hacked ROM), 2 = MD5 match. */
+extern int g_rom_db_match;
+
 typedef struct _rom_params
 {
    char *cheats;

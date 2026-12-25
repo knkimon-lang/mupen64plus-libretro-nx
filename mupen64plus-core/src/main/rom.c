@@ -63,6 +63,14 @@ static _romdatabase g_romdatabase;
 /* Global loaded rom size. */
 int g_rom_size = 0;
 
+/* How the current ROM matched the game database (set by open_rom/open_disk):
+ *   0 = no match (unknown / homebrew / unsupported ROM)
+ *   1 = matched by CRC only  -> header claims a known game but the full-ROM
+ *       MD5 differs, i.e. a modified ROM / ROM hack / bad dump
+ *   2 = matched by MD5       -> exact known retail image
+ * Consumed by the viewport detection subsystem (see viewport/). */
+int g_rom_db_match = 0;
+
 m64p_rom_header   ROM_HEADER;
 rom_params        ROM_PARAMS;
 m64p_rom_settings ROM_SETTINGS;
@@ -181,9 +189,19 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
     ROM_PARAMS.headername[20] = '\0';
     trim(ROM_PARAMS.headername); /* Remove trailing whitespace from ROM name. */
 
-    /* Look up this ROM in the .ini file and fill in goodname, etc */
-    if ((entry=ini_search_by_md5(digest)) != NULL ||
-        (entry=ini_search_by_crc(tohl(ROM_HEADER.CRC1),tohl(ROM_HEADER.CRC2))) != NULL)
+    /* Look up this ROM in the .ini file and fill in goodname, etc.
+     * Record how the match happened so the viewport detection subsystem can
+     * distinguish exact retail images (MD5 match) from modified / hacked ROMs
+     * (header CRC matches a known game but the full-ROM MD5 does not). */
+    entry = ini_search_by_md5(digest);
+    if (entry != NULL)
+        g_rom_db_match = 2; /* exact MD5 match: known retail image */
+    else
+    {
+        entry = ini_search_by_crc(tohl(ROM_HEADER.CRC1), tohl(ROM_HEADER.CRC2));
+        g_rom_db_match = (entry != NULL) ? 1 : 0; /* CRC-only => modified/hacked */
+    }
+    if (entry != NULL)
     {
         strncpy(ROM_SETTINGS.goodname, entry->goodname, 255);
         ROM_SETTINGS.goodname[255] = '\0';
@@ -319,8 +337,12 @@ m64p_error open_disk(void)
     buffer[32] = '\0';
     strcpy(ROM_SETTINGS.MD5, buffer);
 
-    /* Look up this disk in the .ini file and fill in goodname, etc */
-    if ((entry=ini_search_by_md5(digest)) != NULL)
+    /* Look up this disk in the .ini file and fill in goodname, etc.
+     * Disks are matched by MD5 only (no header CRC), so g_rom_db_match is 2
+     * on a match and 0 otherwise. */
+    entry = ini_search_by_md5(digest);
+    g_rom_db_match = (entry != NULL) ? 2 : 0;
+    if (entry != NULL)
     {
         strncpy(ROM_SETTINGS.goodname, entry->goodname, 255);
         ROM_SETTINGS.goodname[255] = '\0';
