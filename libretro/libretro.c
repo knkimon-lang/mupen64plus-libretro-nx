@@ -56,6 +56,8 @@
 #include "device/rcp/pi/pi_controller.h"
 #include "device/pif/pif.h"
 #include "libretro_memory.h"
+#include "osal/preproc.h"
+#include "viewport.h"
 
 #include "audio_plugin.h"
 
@@ -402,6 +404,64 @@ static void n64StateCallback(void *Context, m64p_core_param param_type, int new_
     }
 }
 
+/* Populate the viewport detection subsystem with the current ROM's identity.
+ * Must be called after open_rom() / the database lookup have filled
+ * ROM_HEADER, ROM_SETTINGS and g_rom_db_match. */
+static void n64_viewport_set_game_info(void)
+{
+    vp_game_info_t info;
+    memset(&info, 0, sizeof(info));
+
+    info.crc1 = tohl(ROM_HEADER.CRC1);
+    info.crc2 = tohl(ROM_HEADER.CRC2);
+    /* ROM_HEADER.Name is 20 raw bytes and not guaranteed NUL-terminated. */
+    memcpy(info.name, ROM_HEADER.Name, sizeof(ROM_HEADER.Name));
+    info.name[sizeof(info.name) - 1] = '\0';
+    snprintf(info.goodname, sizeof(info.goodname), "%s", ROM_SETTINGS.goodname);
+    snprintf(info.md5, sizeof(info.md5), "%s", ROM_SETTINGS.MD5);
+    info.cartridge_id = ROM_HEADER.Cartridge_ID;
+    info.country_code = ROM_HEADER.Country_code;
+    info.version      = ROM_HEADER.Version;
+    info.db_match     = g_rom_db_match;
+
+    vp_set_game_info(&info);
+}
+
+/* Reset the viewport detector and (re)bind the current ROM identity. Used on
+ * ROM load and on core reset. */
+static void n64_viewport_reset_for_rom(void)
+{
+    vp_reset();
+    n64_viewport_set_game_info();
+}
+
+/* Log the viewport detection result when it materially changes (status,
+ * layout or isolation-safe transitions). This makes the subsystem observable
+ * in frontend logs without per-frame spam. The authoritative retrieval
+ * interface for frontends is vp_get_result() / vp_isolation_safe() (see
+ * viewport/viewport.h). */
+static void n64_viewport_log_if_changed(void)
+{
+    static vp_detection_result_t last;
+    static bool have_last = false;
+    vp_detection_result_t cur;
+
+    vp_get_result(&cur);
+
+    if (!have_last ||
+        cur.status != last.status ||
+        cur.layout != last.layout ||
+        cur.isolation_safe != last.isolation_safe)
+    {
+        char buf[256];
+        vp_result_to_string(&cur, buf, sizeof(buf));
+        if (log_cb)
+            log_cb(RETRO_LOG_INFO, CORE_NAME ": [viewport] %s\n", buf);
+        last = cur;
+        have_last = true;
+    }
+}
+
 static bool emu_step_load_data()
 {
     log_cb(RETRO_LOG_DEBUG, CORE_NAME ": [EmuThread] M64CMD_ROM_OPEN\n");
@@ -424,6 +484,9 @@ static bool emu_step_load_data()
             log_cb(RETRO_LOG_ERROR, CORE_NAME ": failed to query ROM header information\n");
         goto load_fail;
     }
+
+    /* Viewport detection: bind the freshly identified ROM. */
+    n64_viewport_reset_for_rom();
 
     return true;
 
@@ -1029,6 +1092,20 @@ static void update_variables(bool startup)
        {
           unsigned poll_type_early      = 1; /* POLL_TYPE_EARLY */
           environ_cb(RETRO_ENVIRONMENT_POLL_TYPE_OVERRIDE, &poll_type_early);
+       }
+
+       var.key = CORE_NAME "-viewport-detection";
+       var.value = NULL;
+       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+       {
+          /* Split-screen / viewport detection is enabled by default. When
+           * disabled the detector keeps producing a neutral result and never
+           * marks anything isolation-safe, preserving original rendering. */
+          vp_set_enabled(!strcmp(var.value, "True"));
+       }
+       else
+       {
+          vp_set_enabled(true);
        }
 
        var.key = CORE_NAME "-BilinearMode";
@@ -2070,6 +2147,9 @@ void retro_run (void)
     {
        glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
     }
+
+    /* Viewport detection: observe result transitions for logging. */
+    n64_viewport_log_if_changed();
     
     if (libretro_swap_buffer)
     {
@@ -2103,6 +2183,9 @@ void retro_run (void)
 void retro_reset (void)
 {
     CoreDoCommand(M64CMD_RESET, 0, (void*)0);
+    /* Viewport detection: clear per-frame/detection state for the new run.
+     * The ROM identity is still valid and is re-bound below. */
+    n64_viewport_reset_for_rom();
 }
 
 void *retro_get_memory_data(unsigned type)

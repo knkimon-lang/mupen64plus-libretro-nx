@@ -189,6 +189,20 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "False"
     },
     {
+        CORE_NAME "-viewport-detection",
+        "Split-screen / Viewport Detection",
+        NULL,
+        "(GLN64) Detect native N64 split-screen layouts and expose per-player viewports. Automatic detection never forces a layout on games that do not use split-screen.",
+        "Detect native N64 split-screen layouts and expose per-player viewports. Automatic detection never forces a layout on games that do not use split-screen.",
+        "gliden64",
+        {
+            {"True", "Enabled"},
+            {"False", "Disabled"},
+            { NULL, NULL },
+        },
+        "True"
+    },
+    {
         CORE_NAME "-BilinearMode",
         "Bilinear filtering mode",
         NULL,
