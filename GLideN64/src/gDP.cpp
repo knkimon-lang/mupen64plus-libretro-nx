@@ -22,6 +22,7 @@
 #include "Performance.h"
 #include "DisplayWindow.h"
 #include <Graphics/Context.h>
+#include "ViewportDetector.h"
 
 using namespace std;
 
@@ -174,6 +175,9 @@ void gDPSetColorImage( u32 format, u32 size, u32 width, u32 address )
 	gDP.colorImage.width = width;
 	gDP.colorImage.height = 0;
 	gDP.colorImage.address = address;
+
+	// Viewport detection: track distinct framebuffer targets this frame.
+	ViewportDetector::get().observeColorImage(address);
 
 	frameBufferList().saveBuffer(address, static_cast<u16>(format), static_cast<u16>(size), static_cast<u16>(width), false);
 
@@ -781,6 +785,10 @@ void gDPSetScissor(u32 mode, s16 xh, s16 yh, s16 xl, s16 yl)
 	gDP.scissor.lry = _FIXED2FLOAT(yl, 2);
 
 	gDP.changed |= CHANGED_SCISSOR | CHANGED_REJECT_BOX;
+
+	// Viewport detection: record this scissor rectangle (native RDP units).
+	ViewportDetector::get().observeScissor(gDP.scissor.ulx, gDP.scissor.uly,
+	                                       gDP.scissor.lrx, gDP.scissor.lry);
 
 #ifdef DEBUG_DUMP
 	DebugMsg( DEBUG_NORMAL, "gDPSetScissor( %s, %.2f, %.2f, %.2f, %.2f );\n",

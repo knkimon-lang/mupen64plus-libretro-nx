@@ -17,6 +17,7 @@
 #include "Config.h"
 #include "TextureFilterHandler.h"
 #include "DisplayWindow.h"
+#include "ViewportDetector.h"
 
 using namespace std;
 
@@ -116,6 +117,9 @@ void RSP_ProcessDList()
 		CheckInterrupts();
 		return;
 	}
+
+	// Viewport detection: count display lists executed this frame.
+	ViewportDetector::get().observeDList();
 
 	if (RSP.infloop) {
 		RSP.infloop = false;

@@ -7,6 +7,7 @@ AUDIO_LIBRETRO_DIR = $(ROOT_DIR)/custom/mupen64plus-core/plugin/audio_libretro
 VIDEODIR_GLIDEN64  = $(ROOT_DIR)/GLideN64
 VIDEODIR_ANGRYLION = $(ROOT_DIR)/mupen64plus-video-angrylion
 VIDEODIR_PARALLEL  = $(ROOT_DIR)/mupen64plus-video-paraLLEl
+VIEWPORT_DIR       = $(ROOT_DIR)/viewport
 
 MINIZIP_DIR        = $(CORE_DIR)/subprojects/minizip
 LIBPNG_DIR         = $(ROOT_DIR)/custom/dependencies/libpng
@@ -27,7 +28,8 @@ INCFLAGS += \
 	-I$(AUDIO_LIBRETRO_DIR) \
 	-I$(LIBRETRO_COMM_DIR)/include \
 	-I$(LIBRETRO_DIR) \
-	-I$(VIDEODIR_GLIDEN64)/src/inc
+	-I$(VIDEODIR_GLIDEN64)/src/inc \
+	-I$(VIEWPORT_DIR)
 
 MINIZIP_INCFLAGS = -I$(MINIZIP_DIR)
 LIBPNG_INCFLAGS  = -I$(LIBPNG_DIR)
@@ -98,6 +100,13 @@ SOURCES_C = \
 	$(CORE_DIR)/src/plugin/dummy_audio.c \
 	$(CORE_DIR)/src/plugin/dummy_input.c
 	#$(CORE_DIR)/src/main/netplay.c
+
+# N64 split-screen / viewport detection subsystem (pure logic, dependency-free)
+SOURCES_C += \
+	$(VIEWPORT_DIR)/viewport_id.c \
+	$(VIEWPORT_DIR)/viewport_profiles.c \
+	$(VIEWPORT_DIR)/viewport_detect.c \
+	$(VIEWPORT_DIR)/viewport_api.c
 
 MINIZIP_SOURCES_C = \
 	$(MINIZIP_DIR)/zip.c \
@@ -289,6 +298,7 @@ SOURCES_CXX   += \
     $(VIDEODIR_GLIDEN64)/src/TextureFilterHandler.cpp                                             \
     $(VIDEODIR_GLIDEN64)/src/Textures.cpp                                                         \
     $(VIDEODIR_GLIDEN64)/src/VI.cpp                                                               \
+     $(VIDEODIR_GLIDEN64)/src/ViewportDetector.cpp                                                \
     $(VIDEODIR_GLIDEN64)/src/ZlutTexture.cpp                                                      \
     $(VIDEODIR_GLIDEN64)/src/common/CommonAPIImpl_common.cpp                                      \
     $(VIDEODIR_GLIDEN64)/src/DepthBufferRender/ClipPolygon.cpp                                    \

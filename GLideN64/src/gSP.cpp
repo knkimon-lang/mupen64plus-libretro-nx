@@ -18,6 +18,7 @@
 #include "Config.h"
 #include "Log.h"
 #include "DisplayWindow.h"
+#include "ViewportDetector.h"
 
 using namespace std;
 using namespace graphics;
@@ -173,9 +174,12 @@ void gSPMatrix( u32 matrix, u8 param )
 	RSP_LoadMatrix( mtx, address );
 
 	if (param & G_MTX_PROJECTION) {
-		if (param & G_MTX_LOAD)
+		if (param & G_MTX_LOAD) {
 			CopyMatrix( gSP.matrix.projection, mtx );
-		else
+			// Viewport detection: a fresh projection load typically corresponds
+			// to a per-player camera setup.
+			ViewportDetector::get().observeProjectionLoad();
+		} else
 			MultMatrix2( gSP.matrix.projection, mtx );
 	} else {
 		if ((param & G_MTX_PUSH)) {
@@ -287,6 +291,10 @@ void gSPViewport( u32 v )
 	gSP.viewport.farz	= (gSP.viewport.vtrans[2] + gSP.viewport.vscale[2]) ;
 
 	gSP.changed |= CHANGED_VIEWPORT;
+
+	// Viewport detection: note that the game explicitly set a 3D viewport.
+	ViewportDetector::get().observeGspViewport(gSP.viewport.width,
+	                                           gSP.viewport.height);
 
 	DebugMsg(DEBUG_NORMAL, "gSPViewport scale(%02f, %02f, %02f), trans(%02f, %02f, %02f)\n",
 		gSP.viewport.vscale[0], gSP.viewport.vscale[1], gSP.viewport.vscale[2],

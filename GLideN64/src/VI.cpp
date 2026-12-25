@@ -18,6 +18,7 @@
 #include "TextureFilterHandler.h"
 #include "GLideNHQ/TxFilterExport.h"
 #include <Graphics/Context.h>
+#include "ViewportDetector.h"
 
 using namespace std;
 
@@ -244,6 +245,11 @@ static void checkHotkeys()
 
 void VI_UpdateScreen()
 {
+	// Viewport detection: complete the current output frame. This runs before
+	// any early-return below so that exactly one frame summary is fed per VI
+	// interrupt, and the per-frame accumulator is always reset.
+	ViewportDetector::get().endFrame(VI.width, VI.height);
+
 	if (VI.lastOrigin == -1) // Workaround for Mupen64Plus issue with initialization
 		gfxContext.isError();
 

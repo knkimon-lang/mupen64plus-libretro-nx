@@ -19,6 +19,7 @@
 #include "Graphics/Context.h"
 #include <DisplayWindow.h>
 #include <osal_keys.h>
+#include "ViewportDetector.h"
 
 PluginAPI & PluginAPI::get()
 {
@@ -201,6 +202,10 @@ int PluginAPI::RomOpen()
 	//osal_keys_init();
 
 	LOG(LOG_APIFUNC, "RomOpen");
+
+	// Viewport detection: clear the per-frame accumulator for the new ROM.
+	ViewportDetector::get().reset();
+
 #ifdef RSPTHREAD
 	m_pluginThreadMtx.lock();
 	m_pRspThread = new std::thread(RSP_ThreadProc, &m_rspThreadMtx, &m_pluginThreadMtx, &m_rspThreadCv, &m_pluginThreadCv, &m_pCommand);
