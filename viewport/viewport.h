@@ -271,6 +271,11 @@ void vp_profile_register(const vp_profile_t *profile);
 /* Find the profile matching the given game info, or NULL. */
 const vp_profile_t *vp_profile_find(const vp_game_info_t *info);
 
+/* The profile currently matched for the loaded game (set by
+ * vp_set_game_info), or NULL. Used by the netplay viewport decision layer
+ * to require a *verified* mapping before any per-player rendering. */
+const vp_profile_t *vp_get_active_profile(void);
+
 /* Number of registered profiles (for diagnostics / tests). */
 unsigned vp_profile_count(void);
 

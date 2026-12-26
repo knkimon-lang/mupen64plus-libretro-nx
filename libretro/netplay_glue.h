@@ -13,6 +13,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "netplay_viewport.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +58,18 @@ bool npgl_active(void);
  * served, filling *buttons with the immutable per-frame state (possibly
  * NEUTRAL). Returns false when local input must be read normally. */
 bool mupen_netplay_serve_input(int port, uint32_t *buttons);
+
+/* Per-device viewport targeting (decision layer only):
+ *  - npgl_update_viewport_target(): re-evaluates the gated decision (called
+ *    automatically at the end of every netplay frame).
+ *  - npgl_get_viewport_target(): clean interface for a renderer/frontend to
+ *    retrieve the current target. Returns true only when a verified,
+ *    experimental per-player viewport target is active; otherwise the
+ *    original full-screen rendering must be kept. The renderer-side
+ *    presentation of the target rect is a separate, explicitly gated step
+ *    (see viewport/README.md and viewport/COMPATIBILITY.md). */
+void npgl_update_viewport_target(void);
+bool npgl_get_viewport_target(npv_target_t *out);
 
 #ifdef __cplusplus
 }

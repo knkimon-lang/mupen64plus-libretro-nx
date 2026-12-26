@@ -15,22 +15,29 @@ SRC := \
 	$(VP_DIR)/viewport_id.c \
 	$(VP_DIR)/viewport_profiles.c \
 	$(VP_DIR)/viewport_detect.c \
-	$(VP_DIR)/viewport_api.c
+	$(VP_DIR)/viewport_api.c \
+	$(VP_DIR)/netplay_viewport.c
 
-TEST_BIN := test_viewport
-TEST_SRC := test_viewport.c
+TESTS := test_viewport test_netplay_viewport
 
-.PHONY: all test clean run
+.PHONY: all test clean
 
 all: test
 
-$(TEST_BIN): $(TEST_SRC) $(SRC) $(VP_DIR)/viewport.h $(VP_DIR)/viewport_internal.h
-	$(CC) $(CFLAGS) -o $(TEST_BIN) $(TEST_SRC) $(SRC)
+test_viewport: test_viewport.c $(SRC) $(VP_DIR)/viewport.h $(VP_DIR)/viewport_internal.h
+	$(CC) $(CFLAGS) -o $@ test_viewport.c $(SRC)
 
-test: $(TEST_BIN)
-	./$(TEST_BIN)
+test_netplay_viewport: test_netplay_viewport.c $(SRC) $(VP_DIR)/viewport.h $(VP_DIR)/netplay_viewport.h
+	$(CC) $(CFLAGS) -o $@ test_netplay_viewport.c $(SRC)
 
-run: test
+test: $(TESTS)
+	@fail=0; \
+	for t in $(TESTS); do \
+		echo "--- running $$t ---"; \
+		./$$t || fail=1; \
+	done; \
+	if [ $$fail -eq 0 ]; then echo "ALL VIEWPORT TEST SUITES PASSED"; \
+	else echo "VIEWPORT TESTS FAILED"; exit 1; fi
 
 clean:
-	rm -f $(TEST_BIN) *.o
+	rm -f $(TESTS) *.o

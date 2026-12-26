@@ -108,7 +108,8 @@ SOURCES_C += \
 	$(VIEWPORT_DIR)/viewport_id.c \
 	$(VIEWPORT_DIR)/viewport_profiles.c \
 	$(VIEWPORT_DIR)/viewport_detect.c \
-	$(VIEWPORT_DIR)/viewport_api.c
+	$(VIEWPORT_DIR)/viewport_api.c \
+	$(VIEWPORT_DIR)/netplay_viewport.c
 
 # Local netplay subsystem (pure logic + BSD-socket transport; the Windows
 # build compiles the transport to a safe stub, so no new link dependency).

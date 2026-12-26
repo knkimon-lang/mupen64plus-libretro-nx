@@ -161,6 +161,12 @@ const vp_profile_t *vp_profile_find(const vp_game_info_t *info)
    return vp_profiles_find(info);
 }
 
+const vp_profile_t *vp_get_active_profile(void)
+{
+   vp_ensure_init();
+   return g_vp_state.profile;
+}
+
 unsigned vp_profile_count(void)
 {
    return vp_profiles_count();

@@ -35,6 +35,8 @@
 #include "netplay_glue.h"
 #include "netplay_session.h"
 #include "netplay_transport.h"
+#include "viewport.h"
+#include "netplay_viewport.h"
 #include "api/m64p_types.h"
 #include "api/m64p_plugin.h"
 #include "main/rom.h"
@@ -69,12 +71,20 @@ typedef struct {
    int      discovery;      /* client: auto-discover when join_ip empty */
    int      delay_frames;   /* 0 = session default */
    int      grace_ms;       /* host: join grace period */
+   int      viewport_render;/* experimental per-player viewport presentation */
 } npgl_conf_t;
 
 static np_session_t *g_np_session = NULL;
 static int           g_mode = NPGL_MODE_DISABLED;
 static char          g_last_status[160] = "";
 static int           g_threaded_warned = 0;
+
+/* Per-device viewport targeting decision (netplay_viewport layer). Updated
+ * every frame; only consumed by future renderer/frontend integration - the
+ * default rendering path is never altered by this glue. */
+static npv_target_t  g_npv_target;
+static const char   *g_npv_last_reason = NULL;
+static int           g_npv_optin = 0;
 
 /* --- logging ------------------------------------------------------------- */
 
@@ -121,6 +131,9 @@ static void npgl_conf_apply(npgl_conf_t *c, const char *key, const char *val)
       c->delay_frames = atoi(val);
    else if (!strcmp(key, "grace_ms"))
       c->grace_ms = atoi(val);
+   else if (!strcmp(key, "viewport_render"))
+      c->viewport_render = (!strcmp(val, "on") || !strcmp(val, "1") ||
+                            !strcmp(val, "true")) ? 1 : 0;
 }
 
 static void npgl_read_conf(npgl_conf_t *c)
@@ -238,6 +251,7 @@ void npgl_on_rom_loaded(void)
    }
 
    npgl_read_conf(&conf);
+   g_npv_optin = conf.viewport_render;
    npgl_build_compat(&compat);
 
    memset(&cfg, 0, sizeof(cfg));
@@ -375,6 +389,51 @@ void npgl_end_frame(void)
          npgl_log(RETRO_LOG_INFO, "%s\n", buf);
       }
    }
+
+   /* Per-device viewport targeting decision (strictly gated; the default
+    * outcome is always "keep original full-screen rendering"). */
+   npgl_update_viewport_target();
+}
+
+void npgl_update_viewport_target(void)
+{
+   vp_detection_result_t det;
+   npv_config_t cfg;
+
+   vp_get_result(&det);
+   cfg.experimental_optin = g_npv_optin;
+
+   npv_evaluate(&det,
+                np_session_state(g_np_session) == NP_STATE_RUNNING,
+                np_session_local_slot(g_np_session),
+                &cfg,
+                vp_get_active_profile(),
+                &g_npv_target);
+
+   if (g_npv_last_reason != g_npv_target.reason &&
+       (g_npv_last_reason == NULL ||
+        (g_npv_target.reason && strcmp(g_npv_last_reason, g_npv_target.reason) != 0)))
+   {
+      g_npv_last_reason = g_npv_target.reason;
+      if (g_npv_target.use_viewport)
+         npgl_log(RETRO_LOG_INFO,
+            "viewport target: player %d viewport (%d,%d %dx%d) - %s\n",
+            g_npv_target.player_slot + 1,
+            (int)g_npv_target.rect.x, (int)g_npv_target.rect.y,
+            (int)g_npv_target.rect.width, (int)g_npv_target.rect.height,
+            g_npv_target.reason);
+      else
+         npgl_log(RETRO_LOG_INFO, "viewport target: %s\n",
+                  g_npv_target.reason ? g_npv_target.reason : "?");
+   }
+}
+
+bool npgl_get_viewport_target(npv_target_t *out)
+{
+   if (!out)
+      return false;
+   *out = g_npv_target;
+   return g_npv_target.use_viewport;
 }
 
 void npgl_on_reset(void)
