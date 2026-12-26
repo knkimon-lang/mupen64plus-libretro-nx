@@ -16,6 +16,13 @@
  * straightforward (same BSD socket API + WSAStartup + -lws2_32).
  */
 
+/* Expose POSIX socket/fcntl declarations even under strict -std=c11. */
+#if !defined(_WIN32)
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
 #include <string.h>
 #include <stdlib.h>
 #include "netplay_transport.h"

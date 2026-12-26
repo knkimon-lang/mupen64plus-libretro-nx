@@ -8,6 +8,15 @@
  *   (at your option) any later version.                                   *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+/* Expose POSIX clock/sleep declarations even under strict -std=c11
+ * (glibc hides them when __STRICT_ANSI__ is defined). Harmless on
+ * Android/bionic and ignored on Windows (guarded below). */
+#if !defined(_WIN32)
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#endif
+
 #include <string.h>
 #include <stdio.h>
 #include "netplay_proto.h"

@@ -162,18 +162,24 @@ jobs:
           rm -f android-ndk-r26b-linux.zip
 
       - name: Build with ndk-build (repository's own Android config)
-        working-directory: libretro
         env:
           ANDROID_NDK: ${{ github.workspace }}/android-ndk
         run: |
           set -euo pipefail
           export NDK_ROOT="$ANDROID_NDK"
+          REPO_DIR="$GITHUB_WORKSPACE/$(basename "$GITHUB_REPOSITORY")"
           # The repository's libretro/jni/Android.mk supports arm64-v8a
           # (Application.mk APP_ABI); GLES3=1 selects the -lGLESv3 variant.
-          "$NDK_ROOT/ndk-build" APP_ABI=arm64-v8a GLES3=1 -j"$(nproc)"
+          # IMPORTANT: pass an ABSOLUTE NDK_PROJECT_PATH. ndk-build's
+          # my-dir() is relative ("jni") when invoked from inside the
+          # project dir, which corrupts the ROOT_DIR-relative source paths
+          # pulled in via Makefile.common (duplicate "jni/jni" prefixes).
+          "$NDK_ROOT/ndk-build" \
+            NDK_PROJECT_PATH="$REPO_DIR/libretro" \
+            APP_ABI=arm64-v8a GLES3=1 -j"$(nproc)"
           echo "=== build output ==="
-          ls -la libs/arm64-v8a/ || true
-          file libs/arm64-v8a/*.so || true
+          ls -la "$REPO_DIR/libretro/libs/arm64-v8a/" || true
+          file "$REPO_DIR/libretro/libs/arm64-v8a/"*.so || true
 
       - name: Upload Android ARM64 artifact
         uses: actions/upload-artifact@v4
