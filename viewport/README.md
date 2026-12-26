@@ -182,26 +182,49 @@ future user compatibility file).
 
 ---
 
-## 7. Independent player display (future architecture)
+## 7. Independent player display (netplay integration)
 
 The result exposes each viewport's rect (in VI output pixels) plus the
-player→viewport mapping, so a future frontend can show one player's viewport
-per device:
+player→viewport mapping, so each device in a local netplay session can show
+one player's viewport full-screen:
 
-* Phone A receives the synchronized game state and renders **viewport P1**.
-* Phone B renders **viewport P2**.
+* Phone A (host, slot 0) renders **viewport P1**.
+* Phone B (client, slot 1) renders **viewport P2**.
 
-Important constraints already reflected in the design:
+The netplay integration lives in `netplay/netplay_viewport.c` (see
+`netplay/README.md` §7): `npv_evaluate()` combines the detection result,
+the netplay session state, the **verified** game profile and an explicit
+experimental opt-in (`netplay.conf: viewport_render=on`, default OFF) into
+one gated decision:
 
-* The detector must **not** be implemented as "crop the final framebuffer".
-  Viewport isolation must preserve per-viewport projection / scissor / depth
-  state. The current subsystem provides the *metadata* (rects, mapping,
-  confidence) needed to do this safely in the rendering pipeline; the actual
-  per-viewport re-targeting is future work and is gated behind
-  `isolation_safe`.
-* If a game cannot safely isolate its views (`DYNAMIC` / `CUSTOM` / unconfirmed),
-  it is treated as **unsupported** rather than producing incorrect images.
-* No second emulation instance is introduced.
+* any gate failing ⇒ **original full-screen rendering is kept** (the
+  default for every game today),
+* all gates passing ⇒ `npv_target_t` carries the local player's viewport
+  rect (live detection geometry at the profile-verified index).
+
+Hard rules enforced (and unit-tested, `tests/test_netplay_viewport.c`):
+
+* Spatial ordering is **never** proof of player identity — a *verified*
+  profile mapping is required (theoretical profiles never enable rendering).
+* `isolation_safe` alone is **not** proof that renderer isolation would
+  succeed; detection confidence and verified rendering capability are
+  separate gates (G3 + G4).
+* A profile never overrides reliable runtime evidence: if the live layout
+  differs from the profile's expected layout (menu, cutscene, mode switch),
+  the device falls back to full screen (G5).
+* `DYNAMIC` / `CUSTOM` / `UNKNOWN` / `PROVISIONAL` never qualify.
+
+The query interface for renderers/frontends is `npgl_get_viewport_target()`
+(`libretro/netplay_glue.h`).
+
+**Renderer-side presentation is deliberately not enabled in v1**: per the
+project rules, no game may be advertised as supported until its viewport
+mapping AND full-screen rendering were validated on real hardware. The
+implementation guidance for that future step (isolate at the
+framebuffer→window presentation transform, preserving projection/scissor/
+depth state and per-player HUD; never crop a final screenshot blindly;
+never alter the default path) is documented there and in
+`viewport/COMPATIBILITY.md`.
 
 ---
 

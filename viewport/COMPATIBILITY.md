@@ -81,7 +81,29 @@ until confirmed via the procedure above.
 
 ---
 
-## 4. Adding a verified profile (example)
+## 4. Netplay per-player viewport rendering — status
+
+The netplay integration (`netplay/netplay_viewport.c`, gated decision
+layer) is implemented and unit-tested (37 gate-matrix checks), but:
+
+* **No game is enabled for per-player viewport rendering.** The feature
+  requires ALL of: explicit `viewport_render=on` opt-in, an active netplay
+  session, a *verified* profile mapping for the local slot, CONFIRMED
+  split-screen detection matching the profile layout, and (for the actual
+  presentation step) real-game validation of full-screen viewport rendering.
+* Until a game passes that validation it renders the **complete original
+  screen** on every device (split-screen games show the full split screen
+  on each device; netplay input synchronization works identically).
+* Validation procedure per game: run a 2-device session over hotspot →
+  record game identity/hash/detected layout/mapping/sync behavior/latency/
+  desync events/fallback usage → only then mark the game ✅ and register a
+  verified profile with `force_layout=false`.
+
+See `netplay/README.md` for the full setup and validation workflow.
+
+---
+
+## 5. Adding a verified profile (example)
 
 Once a title is verified, register a profile (built-in table in
 `viewport_profiles.c`, or at runtime via `vp_profile_register()`):

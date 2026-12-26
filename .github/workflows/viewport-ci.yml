@@ -1,32 +1,34 @@
-# Mupen64Plus-Next — Viewport / Split-Screen Detection CI
+# Mupen64Plus-Next — Core CI: viewport detection + local netplay
 #
 # NOTE: this repository's primary CI is GitLab CI (.gitlab-ci.yml, using the
-# libretro-infrastructure templates). This GitHub Actions workflow is added to
-# validate the new N64 split-screen / viewport detection subsystem:
+# libretro-infrastructure templates). This GitHub Actions workflow validates
+# the viewport/split-screen detection subsystem AND the local netplay
+# subsystem (branch n64-local-netplay):
 #
-#   1. unit-tests        — build & run the standalone viewport unit tests.
-#   2. build-linux-x64   — compile the full libretro core (compilation-regression
-#                          check for the integration) and publish the .so.
-#   3. build-arm64       — cross-compile the new subsystem for 64-bit ARM
-#                          (aarch64) to verify its portability.
+#   1. unit-tests             — viewport suites (2) + netplay suites (3).
+#   2. build-linux-x64        — full libretro core compile (regression check
+#                               for all integrations) + published .so.
+#   3. build-arm64-portability— aarch64-linux-gnu cross-compile of the new
+#                               subsystems (supplementary portability check).
+#   4. build-android-arm64    — REAL Android ARM64 build via the NDK using
+#                               the repository's own libretro/jni/Android.mk
+#                               (APP_ABI=arm64-v8a, GLES3), per the task
+#                               requirement not to substitute a generic
+#                               Linux AArch64 build.
 #
-# IMPORTANT / KNOWN LIMITATION (Android ARM64):
-# A full Android **core** ARM64 build is not supported by this repository's
-# Makefile. The `android` target hardcodes the 32-bit toolchain
-# (`arm-linux-androideabi-gcc`) and `-march=armv7-a`, and `custom/android/`
-# ships no aarch64 sysroot (see Makefile, android section). A true Android
-# (bionic) ARM64 build therefore requires the NDK plus Makefile changes that are
-# out of scope here. The `build-arm64` job below cross-compiles the *new
-# detection subsystem* with the aarch64-linux-gnu toolchain: the subsystem is
-# pure, platform-independent C/C++ (no x86 or platform assumptions), so this is
-# a strong, reliable check that the added code compiles for 64-bit ARM. Full
-# Android/bionic core cross-compilation remains documented future work.
+# KNOWN LIMITATION (documented, not faked): a full Android ARM64 build of the
+# *historical* Makefile `platform=android` target is impossible (that target
+# hardcodes the 32-bit arm-linux-androideabi toolchain + -march=armv7-a and
+# custom/android/ has no aarch64 sysroot). The working Android path in this
+# repository is ndk-build via libretro/jni, which already supports arm64-v8a
+# (Application.mk APP_ABI) — that is what job 4 builds.
 
-name: Viewport Detection CI
+name: Core CI (viewport + netplay)
 
 on:
   push:
     branches:
+      - n64-local-netplay
       - n64-game-viewport-detection
       - develop
   pull_request:
@@ -38,19 +40,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: viewport-ci-${{ github.ref }}
+  group: core-ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   unit-tests:
-    name: Viewport unit tests
+    name: Unit tests (viewport + netplay)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build & run unit tests
+      - name: Viewport detection tests
         working-directory: viewport/tests
+        run: |
+          make clean || true
+          make test
+
+      - name: Netplay tests
+        working-directory: netplay/tests
         run: |
           make clean || true
           make test
@@ -83,8 +91,8 @@ jobs:
           path: "*.so"
           if-no-files-found: error
 
-  build-arm64:
-    name: ARM64 cross-compile (viewport subsystem)
+  build-arm64-portability:
+    name: ARM64 portability check (viewport + netplay)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -95,7 +103,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
-      - name: Cross-compile viewport subsystem for aarch64
+      - name: Cross-compile viewport + netplay subsystems for aarch64
         run: |
           set -euo pipefail
           CC=aarch64-linux-gnu-gcc
@@ -104,24 +112,72 @@ jobs:
           for f in viewport/viewport_id.c \
                    viewport/viewport_profiles.c \
                    viewport/viewport_detect.c \
-                   viewport/viewport_api.c; do
+                   viewport/viewport_api.c \
+                   viewport/netplay_viewport.c \
+                   netplay/netplay_proto.c \
+                   netplay/netplay_session.c \
+                   netplay/netplay_transport_udp.c; do
             echo "== ${CC} ${f}"
             "${CC}" -std=c11 -O2 -Wall -Wextra -Werror \
-              -Iviewport -c "${f}" -o "arm64-out/$(basename "${f}" .c).aarch64.o"
+              -Iviewport -Inetplay -c "${f}" \
+              -o "arm64-out/$(basename "${f}" .c).aarch64.o"
           done
           echo "== ${CXX} GLideN64/src/ViewportDetector.cpp"
           "${CXX}" -std=c++11 -O2 -Wall -Wextra -Werror \
             -Iviewport -IGLideN64/src \
             -c GLideN64/src/ViewportDetector.cpp \
             -o arm64-out/ViewportDetector.aarch64.o
-
-          echo "ARM64 (aarch64) cross-compilation of the viewport subsystem: OK"
+          echo "ARM64 cross-compilation of the subsystems: OK"
           ls -la arm64-out
           file arm64-out/*.o || true
 
       - name: Upload arm64 objects
         uses: actions/upload-artifact@v4
         with:
-          name: viewport-arm64-objects
+          name: viewport-netplay-arm64-objects
           path: arm64-out/*.o
+          if-no-files-found: error
+
+  build-android-arm64:
+    name: Android ARM64 build (NDK, arm64-v8a, GLES3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache NDK
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: android-ndk
+          key: android-ndk-r26b-linux
+
+      - name: Download NDK r26b
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          wget -q https://dl.google.com/android/repository/android-ndk-r26b-linux.zip
+          unzip -q android-ndk-r26b-linux.zip
+          mv android-ndk-r26b android-ndk
+          rm -f android-ndk-r26b-linux.zip
+
+      - name: Build with ndk-build (repository's own Android config)
+        working-directory: libretro
+        env:
+          ANDROID_NDK: ${{ github.workspace }}/android-ndk
+        run: |
+          set -euo pipefail
+          export NDK_ROOT="$ANDROID_NDK"
+          # The repository's libretro/jni/Android.mk supports arm64-v8a
+          # (Application.mk APP_ABI); GLES3=1 selects the -lGLESv3 variant.
+          "$NDK_ROOT/ndk-build" APP_ABI=arm64-v8a GLES3=1 -j"$(nproc)"
+          echo "=== build output ==="
+          ls -la libs/arm64-v8a/ || true
+          file libs/arm64-v8a/*.so || true
+
+      - name: Upload Android ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mupen64plus_next_libretro_android_arm64_v8a
+          path: libretro/libs/arm64-v8a/*.so
           if-no-files-found: error
