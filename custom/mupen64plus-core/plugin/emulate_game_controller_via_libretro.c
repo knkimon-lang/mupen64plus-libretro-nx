@@ -57,6 +57,11 @@ extern m64p_rom_header ROM_HEADER;
  * does not govern the port (normal local input path). */
 extern bool mupen_netplay_serve_input(int port, uint32_t *buttons);
 
+/* True when netplay governs `port` AND it belongs to a REMOTE player. A
+ * remote player's rumble must fire on THEIR device, never on this one, so the
+ * RD_WRITEPAK/PAK_IO_RUMBLE path suppresses rumble for remote-governed ports. */
+extern bool mupen_netplay_is_remote_port(int port);
+
 /* Local-input body (renamed from inputGetKeys_default; reads the frontend). */
 void inputGetKeys_local(int Control, BUTTONS *Keys);
 
@@ -243,7 +248,11 @@ EXPORT void CALL inputControllerCommand(int Control, unsigned char *Command)
                 unsigned int dwAddress = (Command[3] << 8) + (Command[4] & 0xE0);
                 Data[32] = DataCRC( Data, 32 );
 
-                if ((dwAddress == PAK_IO_RUMBLE) && (rumble.set_rumble_state))
+                /* Cross-device rumble suppression: when this port is governed
+                 * by netplay and belongs to a REMOTE player, the rumble belongs
+                 * on their device - never fire it locally. */
+                if ((dwAddress == PAK_IO_RUMBLE) && (rumble.set_rumble_state) &&
+                    !mupen_netplay_is_remote_port(Control))
                 {
                     if (*Data)
                     {

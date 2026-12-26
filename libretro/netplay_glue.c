@@ -71,6 +71,9 @@ typedef struct {
    int      discovery;      /* client: auto-discover when join_ip empty */
    int      delay_frames;   /* 0 = session default */
    int      grace_ms;       /* host: join grace period */
+   int      local_port;     /* frontend controller port captured for OUR input
+                             * (separate from the netplay slot); default 0 */
+   int      max_stall_ms;   /* bounded productive wait for slow peers; 0 = default */
    int      viewport_render;/* experimental per-player viewport presentation */
 } npgl_conf_t;
 
@@ -100,15 +103,33 @@ static void npgl_log(enum retro_log_level level, const char *fmt, ...)
    log_cb(level, CORE_NAME ": [netplay] %s\n", buf);
 }
 
+/* Forward declarations (defined below). */
+static void npgl_capture_local_input(void *ctx, int port, uint32_t *buttons);
+
+/* Session-internal log sink: forward netplay session diagnostics to the
+ * frontend log (tagged [netplay]). */
+static void npgl_session_log(void *ctx, const char *fmt, ...)
+{
+   char buf[512];
+   va_list ap;
+   (void)ctx;
+   va_start(ap, fmt);
+   vsnprintf(buf, sizeof(buf), fmt, ap);
+   va_end(ap);
+   npgl_log(RETRO_LOG_INFO, "%s", buf);
+}
+
 /* --- configuration file ---------------------------------------------------- */
 
 static void npgl_conf_defaults(npgl_conf_t *c)
 {
    memset(c, 0, sizeof(*c));
-   c->join_port  = NP_DEFAULT_PORT;
-   c->host_port  = NP_DEFAULT_PORT;
-   c->discovery  = 1;
-   c->grace_ms   = 3000;
+   c->join_port   = NP_DEFAULT_PORT;
+   c->host_port   = NP_DEFAULT_PORT;
+   c->discovery   = 1;
+   c->grace_ms    = 3000;
+   c->local_port  = 0;      /* touchscreen / frontend port 0 by default */
+   c->max_stall_ms = 100;   /* matches the session default productive wait */
    snprintf(c->player_name, sizeof(c->player_name), "player");
 }
 
@@ -131,6 +152,10 @@ static void npgl_conf_apply(npgl_conf_t *c, const char *key, const char *val)
       c->delay_frames = atoi(val);
    else if (!strcmp(key, "grace_ms"))
       c->grace_ms = atoi(val);
+   else if (!strcmp(key, "local_port"))
+      c->local_port = atoi(val);
+   else if (!strcmp(key, "max_stall_ms"))
+      c->max_stall_ms = atoi(val);
    else if (!strcmp(key, "viewport_render"))
       c->viewport_render = (!strcmp(val, "on") || !strcmp(val, "1") ||
                             !strcmp(val, "true")) ? 1 : 0;
@@ -255,13 +280,17 @@ void npgl_on_rom_loaded(void)
    npgl_build_compat(&compat);
 
    memset(&cfg, 0, sizeof(cfg));
-   cfg.delay_frames   = conf.delay_frames;   /* 0 -> session default */
-   cfg.wait_budget_us = 8000;
-   cfg.grace_us       = (int64_t)conf.grace_ms * 1000;
-   cfg.compat         = compat;
-   cfg.port           = NP_DEFAULT_PORT;
+   cfg.delay_frames     = conf.delay_frames;   /* 0 -> session default */
+   cfg.max_stall_us     = (int64_t)conf.max_stall_ms * 1000; /* 0 -> default */
+   cfg.grace_us         = (int64_t)conf.grace_ms * 1000;
+   cfg.local_input_port = conf.local_port;     /* frontend port for OUR input */
+   cfg.capture_fn       = npgl_capture_local_input;
+   cfg.capture_ctx      = NULL;
+   cfg.compat           = compat;
+   cfg.port             = NP_DEFAULT_PORT;
    snprintf(cfg.player_name, sizeof(cfg.player_name), "%s", conf.player_name);
-   cfg.log_ctx        = NULL;
+   cfg.log              = npgl_session_log;
+   cfg.log_ctx          = NULL;
 
    if (g_mode == NPGL_MODE_HOST)
    {
@@ -354,22 +383,29 @@ void npgl_on_rom_loaded(void)
    }
 }
 
+/* capture_fn for the session: reads the LOCAL frontend controller state for
+ * `port` (the configured local input port, e.g. the Android touchscreen on
+ * port 0) - completely independent of the netplay slot this device occupies.
+ * The session tags it T+D and transmits it under our slot. */
+static void npgl_capture_local_input(void *ctx, int port, uint32_t *buttons)
+{
+   BUTTONS keys;
+   (void)ctx;
+   memset(&keys, 0, sizeof(keys));
+   if (port >= 0 && port < 4)
+      mupen_input_capture_raw(port, &keys);
+   if (buttons)
+      *buttons = keys.Value;
+}
+
 void npgl_begin_frame(void)
 {
    if (!g_np_session)
       return;
-   if (np_session_state(g_np_session) != NP_STATE_RUNNING)
-      return; /* solo phase: frontend input flows normally */
-
-   {
-      int slot = np_session_local_slot(g_np_session);
-      BUTTONS keys;
-      memset(&keys, 0, sizeof(keys));
-      if (slot >= 0 && slot < 4)
-         mupen_input_capture_raw(slot, &keys);
-      np_session_begin_frame(g_np_session, np_monotonic_us());
-      np_session_submit_local_input(g_np_session, keys.Value);
-   }
+   /* The session captures local input (via capture_fn), runs the bounded
+    * wait for remote inputs and publishes the immutable served states. It
+    * is a no-op unless RUNNING, so the solo phase flows normally. */
+   np_session_begin_frame(g_np_session, np_monotonic_us());
 }
 
 void npgl_end_frame(void)
@@ -457,4 +493,14 @@ bool mupen_netplay_serve_input(int port, uint32_t *buttons)
    if (!g_np_session)
       return false;
    return np_session_serve_input(g_np_session, port, buttons);
+}
+
+/* True when netplay governs `port` AND that port belongs to a REMOTE player.
+ * The controller plugin uses this to suppress cross-device rumble: a remote
+ * player's rumble must fire on THEIR device, never on this one. */
+bool mupen_netplay_is_remote_port(int port)
+{
+   if (!g_np_session)
+      return false;
+   return np_session_is_remote_port(g_np_session, port);
 }

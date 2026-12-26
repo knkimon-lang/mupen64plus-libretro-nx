@@ -97,11 +97,15 @@ static void test_packet_roundtrip_all_types(void)
    CHECK(buildb == 0x12345678, "hello build preserved");
    CHECK(strcmp(nameb, "phoneA") == 0, "hello name preserved");
 
-   np_pack_welcome(&p, 0xDEADBEEF, 2, 4, 4, md5, 0x12345678);
+   uint8_t roster_gen[4] = { 0, 3, 1, 0 };
+   np_pack_welcome(&p, 0xDEADBEEF, 2, 4, 4, 7, 0x06, roster_gen, md5, 0x12345678);
    roundtrip(&d, &p);
-   uint8_t slot = 0, delay = 0, maxp = 0, md5c[16]; uint32_t buildc = 0;
-   CHECK(np_unpack_welcome(&d, &slot, &delay, &maxp, md5c, &buildc), "welcome unpack");
-   CHECK(slot == 2 && delay == 4 && maxp == 4, "welcome fields preserved");
+   uint8_t slot = 0, delay = 0, maxp = 0, gen = 0, rmask = 0, rgen[4] = {9,9,9,9};
+   uint8_t md5c[16]; uint32_t buildc = 0;
+   CHECK(np_unpack_welcome(&d, &slot, &delay, &maxp, &gen, &rmask, rgen, md5c, &buildc),
+         "welcome unpack");
+   CHECK(slot == 2 && delay == 4 && maxp == 4 && gen == 7, "welcome fields preserved");
+   CHECK(rmask == 0x06 && rgen[1] == 3 && rgen[2] == 1, "welcome roster preserved");
    CHECK(memcmp(md5, md5c, 16) == 0 && buildc == 0x12345678, "welcome identity preserved");
 
    np_pack_reject(&p, 0xDEADBEEF, NP_REJECT_ROM_MISMATCH);
@@ -114,12 +118,19 @@ static void test_packet_roundtrip_all_types(void)
    roundtrip(&d, &p);
    CHECK(d.type == NP_MSG_START && d.frame == 1234, "start frame preserved");
 
-   np_pack_input(&p, 0xDEADBEEF, 1, 777, 0x80010004u, NP_INPUT_FLAG_RELAYED);
+   np_pack_input(&p, 0xDEADBEEF, 1, 777, 0x80010004u, 3, NP_INPUT_FLAG_RELAYED);
    roundtrip(&d, &p);
-   uint8_t islot = 0; uint32_t iframe = 0, ibuttons = 0; uint8_t iflags = 0;
-   CHECK(np_unpack_input(&d, &islot, &iframe, &ibuttons, &iflags), "input unpack");
+   uint8_t islot = 0; uint32_t iframe = 0, ibuttons = 0; uint8_t igen = 0, iflags = 0;
+   CHECK(np_unpack_input(&d, &islot, &iframe, &ibuttons, &igen, &iflags), "input unpack");
    CHECK(islot == 1 && iframe == 777 && ibuttons == 0x80010004u &&
-         iflags == NP_INPUT_FLAG_RELAYED, "input fields preserved");
+         igen == 3 && iflags == NP_INPUT_FLAG_RELAYED, "input fields preserved");
+
+   /* DEGRADE roundtrip (v2) */
+   np_pack_degrade(&p, 0xDEADBEEF, 2, 4242, 5);
+   roundtrip(&d, &p);
+   uint8_t dslot = 0, dgen = 0; uint32_t dframe = 0;
+   CHECK(np_unpack_degrade(&d, &dslot, &dframe, &dgen), "degrade unpack");
+   CHECK(dslot == 2 && dframe == 4242 && dgen == 5, "degrade fields preserved");
 
    np_pack_ping(&p, 0xDEADBEEF, 1, 42);
    roundtrip(&d, &p);
@@ -129,21 +140,32 @@ static void test_packet_roundtrip_all_types(void)
    roundtrip(&d, &p);
    CHECK(np_unpack_ping_frame(&d, &eframe) && eframe == 42, "pong frame preserved");
 
-   uint8_t connected[4] = {1, 1, 0, 1};
-   uint32_t lastf[4] = {10, 20, 0, 30};
-   np_pack_sync(&p, 0xDEADBEEF, 99, connected, lastf);
+   np_sync_slot_t sync_slots[4] = {
+      { 1, 0, 10, 100 }, { 1, 2, 20, 101 }, { 0, 0, 0, 0 }, { 1, 1, 30, 102 }
+   };
+   np_pack_sync(&p, 0xDEADBEEF, 99, sync_slots);
    roundtrip(&d, &p);
-   uint8_t conn2[4]; uint32_t last2[4]; uint32_t hf = 0;
-   CHECK(np_unpack_sync(&d, &hf, conn2, last2), "sync unpack");
+   np_sync_slot_t sync_slots2[4]; uint32_t hf = 0;
+   memset(sync_slots2, 0xAA, sizeof(sync_slots2));
+   CHECK(np_unpack_sync(&d, &hf, sync_slots2), "sync unpack");
    CHECK(hf == 99, "sync host frame preserved");
-   CHECK(memcmp(connected, conn2, 4) == 0, "sync connected preserved");
-   CHECK(memcmp(lastf, last2, sizeof(lastf)) == 0, "sync last frames preserved");
+   {
+      /* Field-wise compare: the struct has alignment padding that is not
+       * part of the wire format. */
+      bool ok = true;
+      for (int i = 0; i < 4; ++i)
+         ok = ok && sync_slots[i].connected == sync_slots2[i].connected &&
+              sync_slots[i].generation == sync_slots2[i].generation &&
+              sync_slots[i].last_input_frame == sync_slots2[i].last_input_frame &&
+              sync_slots[i].peer_current_frame == sync_slots2[i].peer_current_frame;
+      CHECK(ok, "sync slot data preserved");
+   }
 
-   np_pack_disconnect(&p, 0xDEADBEEF, 2, NP_DISC_USER);
+   np_pack_disconnect(&p, 0xDEADBEEF, 2, NP_DISC_USER, 9);
    roundtrip(&d, &p);
-   uint8_t dreason = 0;
-   CHECK(np_unpack_disconnect(&d, &dreason) && dreason == NP_DISC_USER,
-         "disconnect preserved");
+   uint8_t dreason = 0, dgen2 = 0;
+   CHECK(np_unpack_disconnect(&d, &dreason, &dgen2) && dreason == NP_DISC_USER &&
+         dgen2 == 9, "disconnect preserved");
 
    np_pack_announce(&p, 29876, md5, 0x12345678, "Living Room Session", 2);
    roundtrip(&d, &p);
@@ -164,7 +186,7 @@ static void test_decode_rejects_garbage(void)
    uint8_t buf[NP_MAX_PACKET];
    size_t len = 0;
    np_packet_t p;
-   np_pack_input(&p, 7, 1, 100, 0x1234, 0);
+   np_pack_input(&p, 7, 1, 100, 0x1234, 0, 0);
    CHECK(np_packet_encode(&p, buf, sizeof(buf), &len), "encode ok");
 
    np_packet_t out;
@@ -189,9 +211,9 @@ static void test_decode_rejects_garbage(void)
    memcpy(b2, buf, len); b2[10] = 4;
    {
       /* fix CRC so only the slot check can fail */
-      uint16_t crc = np_crc16(b2, NP_HEADER_SIZE + 4);
-      b2[NP_HEADER_SIZE + 4] = (uint8_t)(crc >> 8);
-      b2[NP_HEADER_SIZE + 5] = (uint8_t)(crc & 0xFF);
+      uint16_t crc = np_crc16(b2, NP_HEADER_SIZE + NP_INPUT_PAYLOAD_SIZE);
+      b2[NP_HEADER_SIZE + NP_INPUT_PAYLOAD_SIZE] = (uint8_t)(crc >> 8);
+      b2[NP_HEADER_SIZE + NP_INPUT_PAYLOAD_SIZE + 1] = (uint8_t)(crc & 0xFF);
    }
    CHECK(!np_packet_decode(b2, len, &out), "invalid sender slot rejected");
    /* length mismatch (extra trailing byte) */
@@ -206,7 +228,7 @@ static void test_encode_rejects_invalid(void)
    uint8_t buf[NP_MAX_PACKET];
    size_t len = 0;
    np_packet_t p;
-   np_pack_input(&p, 7, 1, 100, 0x1234, 0);
+   np_pack_input(&p, 7, 1, 100, 0x1234, 0, 0);
 
    CHECK(!np_packet_encode(&p, buf, 8, &len), "tiny buffer rejected");
 
@@ -224,33 +246,48 @@ static void test_unpack_type_mismatches(void)
    uint8_t md5[16]; fill_md5(md5, 1);
    np_packet_t p, d;
    uint8_t buf[NP_MAX_PACKET]; size_t len = 0;
+   uint8_t slot = 0, gen = 0, flags = 0;
+   uint32_t frame = 0, buttons = 0;
 
    /* hello payload presented as input must fail input unpack */
    np_pack_hello(&p, md5, 1, "x");
    np_packet_encode(&p, buf, sizeof(buf), &len);
    np_packet_decode(buf, len, &d);
-   uint8_t slot; uint32_t frame, buttons; uint8_t flags;
-   CHECK(!np_unpack_input(&d, &slot, &frame, &buttons, &flags),
+   CHECK(!np_unpack_input(&d, &slot, &frame, &buttons, &gen, &flags),
          "hello!=input unpack fails");
 
    /* input with bad slot (NONE) must fail */
-   np_pack_input(&p, 1, 2, 5, 0xFF, 0);
+   np_pack_input(&p, 1, 2, 5, 0xFF, 0, 0);
    np_packet_encode(&p, buf, sizeof(buf), &len);
    np_packet_decode(buf, len, &d);
    d.sender_slot = NP_SLOT_NONE;
-   CHECK(!np_unpack_input(&d, &slot, &frame, &buttons, &flags),
+   CHECK(!np_unpack_input(&d, &slot, &frame, &buttons, &gen, &flags),
          "slot NONE input unpack fails");
 
    /* welcome with invalid slot byte must fail */
-   np_pack_welcome(&p, 1, 1, 3, 4, md5, 2);
+   {
+      uint8_t rg[4] = {0};
+      np_pack_welcome(&p, 1, 1, 3, 4, 0, 0, rg, md5, 2);
+   }
    np_packet_encode(&p, buf, sizeof(buf), &len);
    np_packet_decode(buf, len, &d);
    d.payload[0] = 7; /* corrupt slot to 7 (>= NP_MAX_PLAYERS) */
    {
-      uint8_t wslot = 0, wdelay = 0, wmaxp = 0, wmd5[16];
+      uint8_t wslot = 0, wdelay = 0, wmaxp = 0, wgen = 0, wmask = 0, wrG[4], wmd5[16];
       uint32_t wbuild = 0;
-      CHECK(!np_unpack_welcome(&d, &wslot, &wdelay, &wmaxp, wmd5, &wbuild),
+      CHECK(!np_unpack_welcome(&d, &wslot, &wdelay, &wmaxp, &wgen, &wmask, wrG, wmd5, &wbuild),
             "welcome slot>=4 fails");
+   }
+
+   /* degrade with invalid slot must fail */
+   np_pack_degrade(&p, 1, 1, 5, 0);
+   np_packet_encode(&p, buf, sizeof(buf), &len);
+   np_packet_decode(buf, len, &d);
+   d.payload[0] = 6; /* corrupt slot */
+   {
+      uint8_t dslot = 0, dgen = 0; uint32_t dframe = 0;
+      CHECK(!np_unpack_degrade(&d, &dslot, &dframe, &dgen),
+            "degrade slot>=4 fails");
    }
 }
 

@@ -59,6 +59,11 @@ bool npgl_active(void);
  * NEUTRAL). Returns false when local input must be read normally. */
 bool mupen_netplay_serve_input(int port, uint32_t *buttons);
 
+/* True when netplay governs `port` AND it belongs to a REMOTE player. Used
+ * to suppress cross-device rumble (a remote player's rumble fires on their
+ * device, never on this one). */
+bool mupen_netplay_is_remote_port(int port);
+
 /* Per-device viewport targeting (decision layer only):
  *  - npgl_update_viewport_target(): re-evaluates the gated decision (called
  *    automatically at the end of every netplay frame).

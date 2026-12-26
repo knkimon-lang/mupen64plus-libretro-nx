@@ -62,7 +62,7 @@ static device_t *device_create(lb_bus_t *bus, int idx, np_role_t role,
    cfg.have_host_addr = have_host_addr;
    cfg.use_discovery = use_discovery;
    cfg.delay_frames = D;
-   cfg.wait_budget_us = 1500;
+   cfg.max_stall_us = 2000;
    cfg.grace_us = g_grace_override_us > 0 ? g_grace_override_us : 1;
    cfg.compat = compat;
    snprintf(cfg.player_name, sizeof(cfg.player_name), "phone%d", idx);

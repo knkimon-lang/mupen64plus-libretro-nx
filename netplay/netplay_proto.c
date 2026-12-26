@@ -15,11 +15,6 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
-/* struct ip_mreq / IP_ADD_MEMBERSHIP / IP_MULTICAST_* are BSD extensions:
- * glibc hides them unless _DEFAULT_SOURCE (or _GNU_SOURCE) is visible. */
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE 1
-#endif
 #endif
 
 #include <string.h>
@@ -122,20 +117,6 @@ static int hex_nibble(char c)
    return -1;
 }
 
-void np_addr_format(const np_addr_t *a, char *buf, size_t bufcap)
-{
-   /* Portable dotted-quad formatting (no <arpa/inet.h> needed). Convention:
-    * addr_be holds the address as a big-endian numeric value, i.e. 10.0.0.1
-    * is 0x0A000001 on every host. */
-   if (a == NULL || buf == NULL || bufcap == 0)
-      return;
-   uint32_t v = a->addr_be;
-   snprintf(buf, bufcap, "%u.%u.%u.%u:%u",
-            (unsigned)((v >> 24) & 0xFF), (unsigned)((v >> 16) & 0xFF),
-            (unsigned)((v >> 8) & 0xFF), (unsigned)(v & 0xFF),
-            (unsigned)a->port);
-}
-
 bool np_md5_hex_to_raw(const char *hex, uint8_t out[16])
 {
    if (hex == NULL || out == NULL)
@@ -149,6 +130,21 @@ bool np_md5_hex_to_raw(const char *hex, uint8_t out[16])
       out[i] = (uint8_t)((hi << 4) | lo);
    }
    return true;
+}
+
+/* --- address formatting (portable; no inet dependencies) ---------------- */
+
+void np_addr_format(const np_addr_t *a, char *buf, size_t bufcap)
+{
+   /* Convention: addr_be holds the address as a big-endian numeric value,
+    * i.e. 10.0.0.1 is 0x0A000001 on every host. */
+   if (a == NULL || buf == NULL || bufcap == 0)
+      return;
+   uint32_t v = a->addr_be;
+   snprintf(buf, bufcap, "%u.%u.%u.%u:%u",
+            (unsigned)((v >> 24) & 0xFF), (unsigned)((v >> 16) & 0xFF),
+            (unsigned)((v >> 8) & 0xFF), (unsigned)(v & 0xFF),
+            (unsigned)a->port);
 }
 
 /* --- big-endian helpers -------------------------------------------------- */
@@ -280,6 +276,7 @@ const char *np_msg_name(uint8_t type)
       case NP_MSG_SYNC:       return "SYNC";
       case NP_MSG_DISCONNECT: return "DISCONNECT";
       case NP_MSG_ANNOUNCE:   return "ANNOUNCE";
+      case NP_MSG_DEGRADE:    return "DEGRADE";
       default:                return "UNKNOWN";
    }
 }
@@ -339,33 +336,43 @@ bool np_unpack_hello(const np_packet_t *pkt, uint8_t md5[16],
 {
    if (pkt->type != NP_MSG_HELLO || pkt->payload_len != NP_HELLO_PAYLOAD_SIZE)
       return false;
-   if (md5) memcpy(md5, &pkt->payload[0], 16);
-   if (build_hash) *build_hash = get_u32(&pkt->payload[16]);
    if (pkt->payload[20] != NP_PROTOCOL_VERSION)
       return false;
+   if (md5) memcpy(md5, &pkt->payload[0], 16);
+   if (build_hash) *build_hash = get_u32(&pkt->payload[16]);
    if (name) get_name(&pkt->payload[21], NP_NAME_SIZE, name, NP_NAME_SIZE + 1);
    return true;
 }
 
 bool np_pack_welcome(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
                      uint8_t delay_frames, uint8_t max_players,
+                     uint8_t generation,
+                     uint8_t connected_mask,
+                     const uint8_t roster_gen[NP_MAX_PLAYERS],
                      const uint8_t host_md5[16], uint32_t host_build_hash)
 {
    uint8_t pl[NP_WELCOME_PAYLOAD_SIZE];
-   if (slot >= NP_MAX_PLAYERS || host_md5 == NULL)
+   if (slot >= NP_MAX_PLAYERS || host_md5 == NULL || roster_gen == NULL)
       return false;
    pl[0] = slot;
    pl[1] = delay_frames;
    pl[2] = max_players;
    pl[3] = NP_PROTOCOL_VERSION;
-   memcpy(&pl[4], host_md5, 16);
-   put_u32(&pl[20], host_build_hash);
+   pl[4] = generation;
+   memcpy(&pl[5], host_md5, 16);
+   put_u32(&pl[21], host_build_hash);
+   pl[25] = connected_mask;
+   for (int i = 0; i < NP_MAX_PLAYERS; ++i)
+      pl[26 + i] = roster_gen[i];
    return fill_header(pkt, NP_MSG_WELCOME, session_id, 0, NP_SLOT_NONE, 0,
                       pl, (uint16_t)sizeof(pl));
 }
 
 bool np_unpack_welcome(const np_packet_t *pkt, uint8_t *slot,
                        uint8_t *delay_frames, uint8_t *max_players,
+                       uint8_t *generation,
+                       uint8_t *connected_mask,
+                       uint8_t roster_gen[NP_MAX_PLAYERS],
                        uint8_t host_md5[16], uint32_t *host_build_hash)
 {
    if (pkt->type != NP_MSG_WELCOME || pkt->payload_len != NP_WELCOME_PAYLOAD_SIZE)
@@ -377,8 +384,13 @@ bool np_unpack_welcome(const np_packet_t *pkt, uint8_t *slot,
    if (slot) *slot = pkt->payload[0];
    if (delay_frames) *delay_frames = pkt->payload[1];
    if (max_players) *max_players = pkt->payload[2];
-   if (host_md5) memcpy(host_md5, &pkt->payload[4], 16);
-   if (host_build_hash) *host_build_hash = get_u32(&pkt->payload[20]);
+   if (generation) *generation = pkt->payload[4];
+   if (host_md5) memcpy(host_md5, &pkt->payload[5], 16);
+   if (host_build_hash) *host_build_hash = get_u32(&pkt->payload[21]);
+   if (connected_mask) *connected_mask = pkt->payload[25];
+   if (roster_gen)
+      for (int i = 0; i < NP_MAX_PLAYERS; ++i)
+         roster_gen[i] = pkt->payload[26 + i];
    return true;
 }
 
@@ -404,26 +416,29 @@ bool np_pack_start(np_packet_t *pkt, uint32_t session_id, uint32_t start_offset)
 }
 
 bool np_pack_input(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
-                   uint32_t frame, uint32_t buttons, uint8_t flags)
+                   uint32_t frame, uint32_t buttons, uint8_t generation,
+                   uint8_t flags)
 {
-   uint8_t pl[4];
+   uint8_t pl[NP_INPUT_PAYLOAD_SIZE];
    if (slot >= NP_MAX_PLAYERS)
       return false;
-   put_u32(pl, buttons);
+   put_u32(&pl[0], buttons);
+   pl[4] = generation;
    return fill_header(pkt, NP_MSG_INPUT, session_id, frame, slot, flags,
-                      pl, 4);
+                      pl, (uint16_t)sizeof(pl));
 }
 
 bool np_unpack_input(const np_packet_t *pkt, uint8_t *slot, uint32_t *frame,
-                     uint32_t *buttons, uint8_t *flags)
+                     uint32_t *buttons, uint8_t *generation, uint8_t *flags)
 {
-   if (pkt->type != NP_MSG_INPUT || pkt->payload_len != 4)
+   if (pkt->type != NP_MSG_INPUT || pkt->payload_len != NP_INPUT_PAYLOAD_SIZE)
       return false;
    if (pkt->sender_slot == NP_SLOT_NONE || pkt->sender_slot >= NP_MAX_PLAYERS)
       return false;
    if (slot) *slot = pkt->sender_slot;
    if (frame) *frame = pkt->frame;
    if (buttons) *buttons = get_u32(pkt->payload);
+   if (generation) *generation = pkt->payload[4];
    if (flags) *flags = pkt->flags;
    return true;
 }
@@ -456,50 +471,90 @@ bool np_unpack_ping_frame(const np_packet_t *pkt, uint32_t *sender_frame)
 }
 
 bool np_pack_sync(np_packet_t *pkt, uint32_t session_id, uint32_t host_frame,
-                  const uint8_t connected[NP_MAX_PLAYERS],
-                  const uint32_t last_input_frame[NP_MAX_PLAYERS])
+                  const np_sync_slot_t slots[NP_MAX_PLAYERS])
 {
    uint8_t pl[NP_SYNC_PAYLOAD_SIZE];
-   if (connected == NULL || last_input_frame == NULL)
+   if (slots == NULL)
       return false;
    put_u32(&pl[0], host_frame);
    for (int i = 0; i < NP_MAX_PLAYERS; ++i)
    {
-      pl[4 + i * 5] = connected[i] ? 1 : 0;
-      put_u32(&pl[5 + i * 5], last_input_frame[i]);
+      uint8_t *p = &pl[4 + i * 10];
+      p[0] = slots[i].connected ? 1 : 0;
+      p[1] = slots[i].generation;
+      put_u32(&p[2], slots[i].last_input_frame);
+      put_u32(&p[6], slots[i].peer_current_frame);
    }
    return fill_header(pkt, NP_MSG_SYNC, session_id, host_frame, NP_SLOT_NONE,
                       0, pl, (uint16_t)sizeof(pl));
 }
 
 bool np_unpack_sync(const np_packet_t *pkt, uint32_t *host_frame,
-                    uint8_t connected[NP_MAX_PLAYERS],
-                    uint32_t last_input_frame[NP_MAX_PLAYERS])
+                    np_sync_slot_t slots[NP_MAX_PLAYERS])
 {
    if (pkt->type != NP_MSG_SYNC || pkt->payload_len != NP_SYNC_PAYLOAD_SIZE)
       return false;
    if (host_frame) *host_frame = get_u32(&pkt->payload[0]);
    for (int i = 0; i < NP_MAX_PLAYERS; ++i)
    {
-      if (connected) connected[i] = pkt->payload[4 + i * 5];
-      if (last_input_frame)
-         last_input_frame[i] = get_u32(&pkt->payload[5 + i * 5]);
+      const uint8_t *p = &pkt->payload[4 + i * 10];
+      if (slots)
+      {
+         slots[i].connected = p[0];
+         slots[i].generation = p[1];
+         slots[i].last_input_frame = get_u32(&p[2]);
+         slots[i].peer_current_frame = get_u32(&p[6]);
+      }
    }
    return true;
 }
 
 bool np_pack_disconnect(np_packet_t *pkt, uint32_t session_id,
-                        uint8_t slot, uint8_t reason)
+                        uint8_t slot, uint8_t reason, uint8_t generation)
 {
-   uint8_t pl = reason;
-   return fill_header(pkt, NP_MSG_DISCONNECT, session_id, 0, slot, 0, &pl, 1);
+   uint8_t pl[NP_DISCONNECT_PAYLOAD_SIZE];
+   pl[0] = reason;
+   pl[1] = generation;
+   return fill_header(pkt, NP_MSG_DISCONNECT, session_id, 0, slot, 0,
+                      pl, (uint16_t)sizeof(pl));
 }
 
-bool np_unpack_disconnect(const np_packet_t *pkt, uint8_t *reason)
+bool np_unpack_disconnect(const np_packet_t *pkt, uint8_t *reason,
+                          uint8_t *generation)
 {
-   if (pkt->type != NP_MSG_DISCONNECT || pkt->payload_len != 1)
+   if (pkt->type != NP_MSG_DISCONNECT ||
+       pkt->payload_len != NP_DISCONNECT_PAYLOAD_SIZE)
       return false;
    if (reason) *reason = pkt->payload[0];
+   if (generation) *generation = pkt->payload[1];
+   return true;
+}
+
+bool np_pack_degrade(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
+                     uint32_t frame, uint8_t generation)
+{
+   uint8_t pl[NP_DEGRADE_PAYLOAD_SIZE];
+   if (slot >= NP_MAX_PLAYERS)
+      return false;
+   pl[0] = slot;
+   put_u32(&pl[1], frame);
+   pl[5] = generation;
+   return fill_header(pkt, NP_MSG_DEGRADE, session_id, frame, slot, 0,
+                      pl, (uint16_t)sizeof(pl));
+}
+
+bool np_unpack_degrade(const np_packet_t *pkt, uint8_t *slot, uint32_t *frame,
+                       uint8_t *generation)
+{
+   if (pkt->type != NP_MSG_DEGRADE ||
+       pkt->payload_len != NP_DEGRADE_PAYLOAD_SIZE)
+      return false;
+   uint8_t s = pkt->payload[0];
+   if (s >= NP_MAX_PLAYERS)
+      return false;
+   if (slot) *slot = s;
+   if (frame) *frame = get_u32(&pkt->payload[1]);
+   if (generation) *generation = pkt->payload[5];
    return true;
 }
 

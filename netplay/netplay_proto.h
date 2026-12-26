@@ -13,9 +13,11 @@
  *
  *   off  size  field
  *   0    1     version      (NP_PROTOCOL_VERSION)
- *   1    1     type         (NP_MSG_*)
+ *   1    1     type
  *   2    4     session_id   (u32; 0 for pre-session msgs: HELLO, ANNOUNCE)
- *   6    4     frame        (u32; meaningful for INPUT/START/SYNC/PING/PONG)
+ *   6    4     frame        (u32; meaningful for INPUT/START/SYNC/PING/PONG/
+ *                            DEGRADE; compared with wraparound-safe sequence
+ *                            arithmetic, never with raw < / >)
  *   10   1     sender_slot  (0-3; 0xFF = unassigned/none)
  *   11   1     flags        (type-specific)
  *   12   2     payload_len  (u16, <= NP_MAX_PAYLOAD)
@@ -29,8 +31,23 @@
  *   - CRC16 must match
  *   - sender_slot must be <= 3 or 0xFF
  * The session layer additionally validates frame numbers against a bounded
- * window and sender slots against the peer registry (never trusting arbitrary
- * player IDs or frame numbers from the network).
+ * (wraparound-safe) window, sender slots against the peer registry, and
+ * per-slot connection GENERATIONS against stale/replayed packets from
+ * previous connections that reused a slot.
+ *
+ * Protocol version 2 changes (vs v1):
+ *   - INPUT/WELCOME/DISCONNECT/DEGRADE carry a per-slot u8 generation that
+ *     is bumped whenever a slot is (re)assigned; packets with a stale
+ *     generation are dropped (slot-reuse safety).
+ *   - New DEGRADE message: a device that had to neutralize slot S at frame T
+ *     (input missing beyond the bounded wait) notifies the session so the
+ *     target device neutralizes its OWN port at frame T too. This keeps the
+ *     input history identical on every device (deterministic degradation
+ *     instead of silent divergence).
+ *   - SYNC carries per-slot current frame + generation so peers can detect
+ *     frame-counter divergence instead of drifting silently.
+ *   - All frame comparisons use sequence-safe arithmetic (see
+ *     np_frame_lt/np_frame_le/np_frame_diff) so counters may wrap at 2^32.
  *
  * This module is pure logic: no sockets, no allocation, no platform code.
  */
@@ -46,7 +63,7 @@
 extern "C" {
 #endif
 
-#define NP_PROTOCOL_VERSION   1
+#define NP_PROTOCOL_VERSION   2
 
 #define NP_MAX_PLAYERS        4
 #define NP_MAX_PAYLOAD        128
@@ -69,15 +86,16 @@ extern "C" {
 
 /* Message types */
 #define NP_MSG_HELLO          0x01  /* client->host: compat identity + name (session_id=0) */
-#define NP_MSG_WELCOME        0x02  /* host->client: assigned slot, delay, session_id */
+#define NP_MSG_WELCOME        0x02  /* host->client: assigned slot, delay, generation, identity echo */
 #define NP_MSG_REJECT         0x03  /* host->client: refusal reason (payload: u8 reason) */
 #define NP_MSG_START          0x04  /* host->client: enter lockstep at frame=start_offset */
-#define NP_MSG_INPUT          0x05  /* any->any: payload u32 buttons; frame = tagged frame */
+#define NP_MSG_INPUT          0x05  /* any->any: payload u32 buttons + u8 generation; frame = tagged frame */
 #define NP_MSG_PING           0x06  /* keepalive/latency: payload u32 sender_frame */
 #define NP_MSG_PONG           0x07  /* echoes the PING's sender_frame */
-#define NP_MSG_SYNC           0x08  /* host periodic: host frame + per-slot status */
-#define NP_MSG_DISCONNECT     0x09  /* payload u8 reason */
+#define NP_MSG_SYNC           0x08  /* host periodic: host frame + per-slot connectivity/progress/generation */
+#define NP_MSG_DISCONNECT     0x09  /* payload: u8 reason + u8 generation */
 #define NP_MSG_ANNOUNCE       0x0A  /* host multicast discovery (session_id=0) */
+#define NP_MSG_DEGRADE        0x0B  /* neutralization notice: slot S was NEUTRAL at frame T (payload: slot u8, frame u32, generation u8) */
 
 /* Rejection reasons (NP_MSG_REJECT payload) */
 #define NP_REJECT_NONE            0
@@ -97,11 +115,12 @@ extern "C" {
 /* INPUT packet flags */
 #define NP_INPUT_FLAG_RELAYED     0x01  /* set by host when relaying another peer's input */
 
-/* SYNC payload layout (host periodic status):
+/* SYNC payload layout (host periodic status), v2:
  *   u32 host_frame
- *   per slot 0..3: u8 connected, u32 last_input_frame
+ *   per slot 0..3: u8 connected, u8 generation, u32 last_input_frame,
+ *                  u32 peer_current_frame
  */
-#define NP_SYNC_PAYLOAD_SIZE (4 + NP_MAX_PLAYERS * 5)
+#define NP_SYNC_PAYLOAD_SIZE (4 + NP_MAX_PLAYERS * 10)
 
 /* ANNOUNCE payload layout:
  *   char session_name[24] (NUL-padded)
@@ -123,15 +142,30 @@ extern "C" {
 #define NP_NAME_SIZE 16
 #define NP_HELLO_PAYLOAD_SIZE (16 + 4 + 1 + NP_NAME_SIZE)
 
-/* WELCOME payload layout:
+/* WELCOME payload layout (v2):
  *   u8 slot
  *   u8 delay_frames
  *   u8 max_players
  *   u8 proto_version
- *   u8 md5[16]        (host identity echo for client-side verification)
+ *   u8 generation        (per-slot connection generation; bumps on reassignment)
+ *   u8 md5[16]           (host identity echo for client-side verification)
  *   u32 core_build_hash
+ *   u8 connected_mask    (bit i: slot i currently connected, per host)
+ *   u8 generations[4]    (current per-slot generation, per host)
+ * The roster lets a joining client know the full peer registry immediately
+ * (no waiting for the first periodic SYNC).
  */
-#define NP_WELCOME_PAYLOAD_SIZE (1 + 1 + 1 + 1 + 16 + 4)
+#define NP_WELCOME_ROSTER_SIZE (1 + NP_MAX_PLAYERS)
+#define NP_WELCOME_PAYLOAD_SIZE (1 + 1 + 1 + 1 + 1 + 16 + 4 + NP_WELCOME_ROSTER_SIZE)
+
+/* INPUT payload layout (v2): u32 buttons + u8 generation */
+#define NP_INPUT_PAYLOAD_SIZE 5
+
+/* DISCONNECT payload layout (v2): u8 reason + u8 generation */
+#define NP_DISCONNECT_PAYLOAD_SIZE 2
+
+/* DEGRADE payload layout (v2): u8 slot + u32 frame + u8 generation */
+#define NP_DEGRADE_PAYLOAD_SIZE 6
 
 /* Compatibility identity exchanged during handshake. */
 typedef struct {
@@ -170,6 +204,17 @@ void np_sleep_us(int64_t us);
 /* Hex string (32 chars + NUL) -> 16 raw bytes. Returns false on invalid input. */
 bool np_md5_hex_to_raw(const char *hex, uint8_t out[16]);
 
+/* --- wraparound-safe frame sequence arithmetic --------------------------
+ * Frame numbers are u32 sequence numbers that may wrap at 2^32. All
+ * comparisons MUST go through these helpers (signed-difference pattern),
+ * never through raw < / > on the unsigned values. */
+#define NP_FRAME_LT(a, b)   ((int32_t)((uint32_t)(a) - (uint32_t)(b)) < 0)
+#define NP_FRAME_LE(a, b)   ((int32_t)((uint32_t)(a) - (uint32_t)(b)) <= 0)
+#define NP_FRAME_GT(a, b)   ((int32_t)((uint32_t)(a) - (uint32_t)(b)) > 0)
+#define NP_FRAME_GE(a, b)   ((int32_t)((uint32_t)(a) - (uint32_t)(b)) >= 0)
+/* Signed distance a - b in frames (saturating at int32 bounds). */
+#define NP_FRAME_DIFF(a, b) ((int32_t)((uint32_t)(a) - (uint32_t)(b)))
+
 /* --- packet encode/decode (pure) -------------------------------------- */
 
 /* Encode a packet into buf. Returns true on success (out_len set), false if
@@ -193,9 +238,15 @@ bool np_unpack_hello(const np_packet_t *pkt, uint8_t md5[16],
 
 bool np_pack_welcome(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
                      uint8_t delay_frames, uint8_t max_players,
+                     uint8_t generation,
+                     uint8_t connected_mask,
+                     const uint8_t roster_gen[NP_MAX_PLAYERS],
                      const uint8_t host_md5[16], uint32_t host_build_hash);
 bool np_unpack_welcome(const np_packet_t *pkt, uint8_t *slot,
                        uint8_t *delay_frames, uint8_t *max_players,
+                       uint8_t *generation,
+                       uint8_t *connected_mask,
+                       uint8_t roster_gen[NP_MAX_PLAYERS],
                        uint8_t host_md5[16], uint32_t *host_build_hash);
 
 bool np_pack_reject(np_packet_t *pkt, uint32_t session_id, uint8_t reason);
@@ -204,9 +255,10 @@ bool np_unpack_reject(const np_packet_t *pkt, uint8_t *reason);
 bool np_pack_start(np_packet_t *pkt, uint32_t session_id, uint32_t start_offset);
 
 bool np_pack_input(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
-                   uint32_t frame, uint32_t buttons, uint8_t flags);
+                   uint32_t frame, uint32_t buttons, uint8_t generation,
+                   uint8_t flags);
 bool np_unpack_input(const np_packet_t *pkt, uint8_t *slot, uint32_t *frame,
-                     uint32_t *buttons, uint8_t *flags);
+                     uint32_t *buttons, uint8_t *generation, uint8_t *flags);
 
 bool np_pack_ping(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
                   uint32_t sender_frame);
@@ -214,16 +266,27 @@ bool np_pack_pong(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
                   uint32_t echoed_frame);
 bool np_unpack_ping_frame(const np_packet_t *pkt, uint32_t *sender_frame);
 
+typedef struct {
+   uint8_t  connected;
+   uint8_t  generation;
+   uint32_t last_input_frame;
+   uint32_t peer_current_frame;
+} np_sync_slot_t;
+
 bool np_pack_sync(np_packet_t *pkt, uint32_t session_id, uint32_t host_frame,
-                  const uint8_t connected[NP_MAX_PLAYERS],
-                  const uint32_t last_input_frame[NP_MAX_PLAYERS]);
+                  const np_sync_slot_t slots[NP_MAX_PLAYERS]);
 bool np_unpack_sync(const np_packet_t *pkt, uint32_t *host_frame,
-                    uint8_t connected[NP_MAX_PLAYERS],
-                    uint32_t last_input_frame[NP_MAX_PLAYERS]);
+                    np_sync_slot_t slots[NP_MAX_PLAYERS]);
 
 bool np_pack_disconnect(np_packet_t *pkt, uint32_t session_id,
-                        uint8_t slot, uint8_t reason);
-bool np_unpack_disconnect(const np_packet_t *pkt, uint8_t *reason);
+                        uint8_t slot, uint8_t reason, uint8_t generation);
+bool np_unpack_disconnect(const np_packet_t *pkt, uint8_t *reason,
+                          uint8_t *generation);
+
+bool np_pack_degrade(np_packet_t *pkt, uint32_t session_id, uint8_t slot,
+                     uint32_t frame, uint8_t generation);
+bool np_unpack_degrade(const np_packet_t *pkt, uint8_t *slot, uint32_t *frame,
+                       uint8_t *generation);
 
 bool np_pack_announce(np_packet_t *pkt, uint16_t host_port,
                       const uint8_t md5[16], uint32_t build_hash,

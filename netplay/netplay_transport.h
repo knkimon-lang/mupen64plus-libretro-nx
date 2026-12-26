@@ -102,7 +102,7 @@ np_transport_t *np_transport_udp_create(int bind_port, int multicast,
  * Accepts "auto"/NULL/"" meaning "any/all" (INADDR_ANY) for bind use. */
 bool np_addr_parse_v4(const char *ip, uint16_t port, np_addr_t *out);
 
-/* Format an address for logging. */
+/* Format an address for logging (portable; implemented in netplay_proto.c). */
 void np_addr_format(const np_addr_t *a, char *buf, size_t bufcap);
 
 #ifdef __cplusplus

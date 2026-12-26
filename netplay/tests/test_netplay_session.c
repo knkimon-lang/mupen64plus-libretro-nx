@@ -77,7 +77,7 @@ static device_t *device_create(int idx, np_role_t role, np_addr_t addr,
    cfg.have_host_addr = have_host_addr;
    cfg.use_discovery = use_discovery;
    cfg.delay_frames = TEST_DELAY;
-   cfg.wait_budget_us = 1500;      /* short bounded wait for tests */
+   cfg.max_stall_us = 2000;      /* short bounded wait for tests */
    cfg.grace_us = g_grace_override_us > 0 ? g_grace_override_us : 1;
    cfg.compat = compat;
    snprintf(cfg.player_name, sizeof(cfg.player_name), "dev%d", idx);
@@ -532,8 +532,12 @@ static void test_late_join_symmetry(void)
    CHECK(sh.np_frame == s1.np_frame && s1.np_frame == s2.np_frame,
          "all devices share the same frame number");
 
-   /* After warmup the late joiner receives real (relayed) peer inputs. */
-   uint32_t F = round;
+   /* After warmup the late joiner receives real (relayed) peer inputs.
+    * Use the ACTUAL netplay frame from stats (round bookkeeping and frame
+    * numbering differ by the handshake/join offsets). */
+   np_stats_t stc2;
+   np_session_get_stats(c2->sess, &stc2);
+   uint32_t F = stc2.np_frame;
    np_session_begin_frame(c2->sess, np_monotonic_us());
    np_session_submit_local_input(c2->sess, device_input(c2, F));
    uint32_t v0 = 0, v1 = 0;

@@ -24,7 +24,8 @@ TEST_DEFS := \
 NP_SRC := ../netplay_proto.c ../netplay_session.c
 LB_SRC := loopback_transport.c
 
-TESTS := test_netplay_proto test_netplay_session test_netplay_loopback
+TESTS := test_netplay_proto test_netplay_session test_netplay_loopback \
+	 test_netplay_advanced
 
 .PHONY: all test clean
 
@@ -40,6 +41,10 @@ test_netplay_session: test_netplay_session.c $(NP_SRC) $(LB_SRC) \
 test_netplay_loopback: test_netplay_loopback.c $(NP_SRC) $(LB_SRC) \
 		../netplay_session.h ../netplay_proto.h ../netplay_transport.h loopback_transport.h
 	$(CC) $(CFLAGS) $(TEST_DEFS) -o $@ test_netplay_loopback.c $(NP_SRC) $(LB_SRC)
+
+test_netplay_advanced: test_netplay_advanced.c $(NP_SRC) $(LB_SRC) \
+		../netplay_session.h ../netplay_proto.h ../netplay_transport.h loopback_transport.h
+	$(CC) $(CFLAGS) $(TEST_DEFS) -o $@ test_netplay_advanced.c $(NP_SRC) $(LB_SRC)
 
 test: $(TESTS)
 	@fail=0; \
