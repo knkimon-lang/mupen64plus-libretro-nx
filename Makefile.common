@@ -8,6 +8,7 @@ VIDEODIR_GLIDEN64  = $(ROOT_DIR)/GLideN64
 VIDEODIR_ANGRYLION = $(ROOT_DIR)/mupen64plus-video-angrylion
 VIDEODIR_PARALLEL  = $(ROOT_DIR)/mupen64plus-video-paraLLEl
 VIEWPORT_DIR       = $(ROOT_DIR)/viewport
+NETPLAY_DIR        = $(ROOT_DIR)/netplay
 
 MINIZIP_DIR        = $(CORE_DIR)/subprojects/minizip
 LIBPNG_DIR         = $(ROOT_DIR)/custom/dependencies/libpng
@@ -29,7 +30,8 @@ INCFLAGS += \
 	-I$(LIBRETRO_COMM_DIR)/include \
 	-I$(LIBRETRO_DIR) \
 	-I$(VIDEODIR_GLIDEN64)/src/inc \
-	-I$(VIEWPORT_DIR)
+	-I$(VIEWPORT_DIR) \
+	-I$(NETPLAY_DIR)
 
 MINIZIP_INCFLAGS = -I$(MINIZIP_DIR)
 LIBPNG_INCFLAGS  = -I$(LIBPNG_DIR)
@@ -107,6 +109,14 @@ SOURCES_C += \
 	$(VIEWPORT_DIR)/viewport_profiles.c \
 	$(VIEWPORT_DIR)/viewport_detect.c \
 	$(VIEWPORT_DIR)/viewport_api.c
+
+# Local netplay subsystem (pure logic + BSD-socket transport; the Windows
+# build compiles the transport to a safe stub, so no new link dependency).
+SOURCES_C += \
+	$(NETPLAY_DIR)/netplay_proto.c \
+	$(NETPLAY_DIR)/netplay_session.c \
+	$(NETPLAY_DIR)/netplay_transport_udp.c \
+	$(LIBRETRO_DIR)/netplay_glue.c
 
 MINIZIP_SOURCES_C = \
 	$(MINIZIP_DIR)/zip.c \

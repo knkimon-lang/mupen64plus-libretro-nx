@@ -51,6 +51,15 @@ static bool libretro_supports_bitmasks = false;
 
 extern m64p_rom_header ROM_HEADER;
 
+/* Netplay glue (libretro/netplay_glue.c): when a local netplay session is in
+ * lockstep, controller states for governed ports come from the network-synced
+ * per-frame buffer instead of the local frontend. Returns false when netplay
+ * does not govern the port (normal local input path). */
+extern bool mupen_netplay_serve_input(int port, uint32_t *buttons);
+
+/* Local-input body (renamed from inputGetKeys_default; reads the frontend). */
+void inputGetKeys_local(int Control, BUTTONS *Keys);
+
 // Some stuff from n-rage plugin
 #define RD_GETSTATUS        0x00        // get status
 #define RD_READKEYS         0x01        // read button values
@@ -308,7 +317,7 @@ static void inputGetKeys_reuse(int16_t analogX, int16_t analogY, int Control, BU
    }
 }
 
-void inputGetKeys_default( int Control, BUTTONS *Keys )
+void inputGetKeys_local( int Control, BUTTONS *Keys )
 {
    unsigned i;
    bool cbuttons_mode = false;
@@ -379,6 +388,32 @@ void inputGetKeys_default( int Control, BUTTONS *Keys )
       Keys->Value |= (analogY < 0) ? CSTICK_UP : CSTICK_DOWN;
 
    inputGetKeys_reuse(analogX, analogY, Control, Keys);
+}
+
+/* Netplay-aware entry point (the function the getKeys pointer resolves to).
+ * When a local netplay session governs this port, the immutable per-frame
+ * synchronized state is served instead of reading the local frontend; the
+ * game still reads it through the normal N64 controller path. */
+void inputGetKeys_default( int Control, BUTTONS *Keys )
+{
+   uint32_t np_buttons = 0;
+
+   if (mupen_netplay_serve_input(Control, &np_buttons))
+   {
+      memset(Keys, 0, sizeof(*Keys));
+      Keys->Value = np_buttons;
+      return;
+   }
+
+   inputGetKeys_local(Control, Keys);
+}
+
+/* Raw local capture for the netplay glue: reads the frontend state for a
+ * port, bypassing netplay serving (used to capture the local player's own
+ * input at frame start). */
+void mupen_input_capture_raw(int Control, BUTTONS *Keys)
+{
+   inputGetKeys_local(Control, Keys);
 }
 
 

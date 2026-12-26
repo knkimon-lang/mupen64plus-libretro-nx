@@ -58,6 +58,7 @@
 #include "libretro_memory.h"
 #include "osal/preproc.h"
 #include "viewport.h"
+#include "netplay_glue.h"
 
 #include "audio_plugin.h"
 
@@ -488,6 +489,10 @@ static bool emu_step_load_data()
     /* Viewport detection: bind the freshly identified ROM. */
     n64_viewport_reset_for_rom();
 
+    /* Netplay: start a host/client session for this ROM when the core
+     * option requests it (compatibility identity comes from the ROM). */
+    npgl_on_rom_loaded();
+
     return true;
 
 load_fail:
@@ -798,6 +803,9 @@ void retro_init(void)
 
 void retro_deinit(void)
 {
+    /* Netplay: ensure the session is closed on shutdown. */
+    npgl_shutdown();
+
     // Prevent yield to game_thread on unsuccessful context request
     if(load_game_successful)
     {
@@ -1106,6 +1114,25 @@ static void update_variables(bool startup)
        else
        {
           vp_set_enabled(true);
+       }
+
+       var.key = CORE_NAME "-netplay-mode";
+       var.value = NULL;
+       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+       {
+          /* Local multiplayer netplay. Disabled by default. The session is
+           * (re)created on the next content load; manual join settings live
+           * in <system>/Mupen64plus/netplay.conf. */
+          if (!strcmp(var.value, "host"))
+             npgl_set_mode(NPGL_MODE_HOST);
+          else if (!strcmp(var.value, "client"))
+             npgl_set_mode(NPGL_MODE_CLIENT);
+          else
+             npgl_set_mode(NPGL_MODE_DISABLED);
+       }
+       else
+       {
+          npgl_set_mode(NPGL_MODE_DISABLED);
        }
 
        var.key = CORE_NAME "-BilinearMode";
@@ -2086,6 +2113,9 @@ bool retro_load_game(const struct retro_game_info *game)
 
 void retro_unload_game(void)
 {
+    /* Netplay: gracefully leave any active session. */
+    npgl_shutdown();
+
     if(current_rdp_type == RDP_PLUGIN_GLIDEN64 && EnableThreadedRenderer)
     {
        environ_clear_thread_waits_cb(1, NULL);
@@ -2141,12 +2171,21 @@ void retro_run (void)
        glsm_ctl(GLSM_CTL_STATE_BIND, NULL);
     }
 
+    /* Netplay: capture local input, wait for (bounded) remote inputs and
+     * publish the immutable per-frame controller states before the game
+     * reads them during this emulation step. */
+    npgl_begin_frame();
+
     co_switch(game_thread);
 
     if(current_rdp_type == RDP_PLUGIN_GLIDEN64)
     {
        glsm_ctl(GLSM_CTL_STATE_UNBIND, NULL);
     }
+
+    /* Netplay: flush our input packet, drain the network, run keepalives
+     * and log status transitions. */
+    npgl_end_frame();
 
     /* Viewport detection: observe result transitions for logging. */
     n64_viewport_log_if_changed();
@@ -2183,6 +2222,9 @@ void retro_run (void)
 void retro_reset (void)
 {
     CoreDoCommand(M64CMD_RESET, 0, (void*)0);
+    /* Netplay: a reset is not synchronized between devices in v1; close
+     * the session with a warning to avoid desync. */
+    npgl_on_reset();
     /* Viewport detection: clear per-frame/detection state for the new run.
      * The ROM identity is still valid and is re-bound below. */
     n64_viewport_reset_for_rom();
@@ -2223,6 +2265,9 @@ bool retro_serialize(void *data, size_t size)
    if (initializing)
       return false;
 
+   if (npgl_active() && log_cb)
+      log_cb(RETRO_LOG_WARN, CORE_NAME ": [netplay] savestate during a netplay session: other devices do not receive this state and may desync (v1 does not synchronize savestates).\n");
+
    retro_savestate_complete = false;
    retro_savestate_result = 0;
 
@@ -2255,6 +2300,16 @@ bool retro_unserialize(const void *data, size_t size)
 {
    if (initializing)
       return false;
+
+   if (npgl_active())
+   {
+      /* Loading a state this device did not produce would desync it from the
+       * session. v1 does not synchronize states, so refuse (same behavior as
+       * the historical mupen64plus netplay). */
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, CORE_NAME ": [netplay] loading savestates is blocked during a netplay session (reload the content to play together again).\n");
+      return false;
+   }
 
    retro_savestate_complete = false;
    retro_savestate_result = 0;

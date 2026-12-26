@@ -42,6 +42,11 @@ struct retro_core_option_v2_category option_cats_us[] = {
       "Configure Core Pak/Controller Options."
    },
    {
+      "netplay",
+      "Local Netplay",
+      "Local multiplayer over Wi-Fi/hotspot. See the core documentation for setup."
+   },
+   {
       "gliden64",
       "GLideN64",
       "Configure GLideN64 Options."
@@ -201,6 +206,21 @@ struct retro_core_option_v2_definition option_defs_us[] = {
             { NULL, NULL },
         },
         "True"
+    },
+    {
+        CORE_NAME "-netplay-mode",
+        "Local Netplay Mode",
+        NULL,
+        "Local multiplayer: Host a session or join one over the same Wi-Fi network / hotspot. Each device controls its own N64 controller port; no video is streamed. Manual join settings (IP/port/name) go in <system>/Mupen64plus/netplay.conf. Requires the Threaded Renderer to be disabled. Applies on next content load.",
+        "Local multiplayer: Host a session or join one over the same Wi-Fi network / hotspot. Each device controls its own N64 controller port; no video is streamed. Manual join settings (IP/port/name) go in <system>/Mupen64plus/netplay.conf. Requires the Threaded Renderer to be disabled. Applies on next content load.",
+        "netplay",
+        {
+            {"disabled", "Disabled"},
+            {"host", "Host Session"},
+            {"client", "Join Session"},
+            { NULL, NULL },
+        },
+        "disabled"
     },
     {
         CORE_NAME "-BilinearMode",

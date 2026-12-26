@@ -1,0 +1,401 @@
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
+ *   Mupen64Plus-Next - netplay_glue.c                                      *
+ *   Glue between the libretro core and the local netplay subsystem.         *
+ *                                                                         *
+ *   Copyright (C) 2026 Mupen64Plus-Next contributors                      *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+/*
+ * Responsibilities:
+ *  - Read the optional <system>/Mupen64plus/netplay.conf manual settings
+ *    (libretro core options cannot carry free-text IPs in v1).
+ *  - Build the compatibility identity from ROM_SETTINGS.MD5 + core build.
+ *  - Create/start the np_session_t (host or client) on ROM load.
+ *  - Drive per-frame stepping around the emulation step in retro_run.
+ *  - Serve remote/neutral controller states into the real N64 controller
+ *    input path via mupen_netplay_serve_input().
+ *
+ * Threading: everything here runs on the frontend/emulation thread. With the
+ * threaded renderer enabled, netplay refuses to start (v1 limitation) so no
+ * cross-thread state exists.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdarg.h>
+
+#include <libretro.h>
+#include "mupen64plus-next_common.h"
+#include "netplay_glue.h"
+#include "netplay_session.h"
+#include "netplay_transport.h"
+#include "api/m64p_types.h"
+#include "api/m64p_plugin.h"
+#include "main/rom.h"
+
+#ifndef GIT_VERSION
+#define GIT_VERSION "unknown"
+#endif
+#ifndef CORE_NAME
+#define CORE_NAME "mupen64plus"
+#endif
+
+/* Fallback path buffer size (PATH_MAX may be unavailable on some platforms). */
+#ifndef PATH_MAX_FALLBACK
+#define PATH_MAX_FALLBACK 512
+#endif
+
+/* From the libretro controller input plugin (emulate_game_controller_via_libretro.c):
+ * reads the LOCAL frontend state for a port, bypassing netplay serving. */
+extern void mupen_input_capture_raw(int Control, BUTTONS *Keys);
+
+/* Frontend logging callback (defined in libretro.c). */
+extern retro_log_printf_t log_cb;
+
+#define NPGL_CONF_DIR  "Mupen64plus"
+#define NPGL_CONF_FILE "netplay.conf"
+
+typedef struct {
+   char     join_ip[64];
+   uint16_t join_port;
+   uint16_t host_port;
+   char     player_name[NP_NAME_SIZE + 1];
+   int      discovery;      /* client: auto-discover when join_ip empty */
+   int      delay_frames;   /* 0 = session default */
+   int      grace_ms;       /* host: join grace period */
+} npgl_conf_t;
+
+static np_session_t *g_np_session = NULL;
+static int           g_mode = NPGL_MODE_DISABLED;
+static char          g_last_status[160] = "";
+static int           g_threaded_warned = 0;
+
+/* --- logging ------------------------------------------------------------- */
+
+static void npgl_log(enum retro_log_level level, const char *fmt, ...)
+{
+   char buf[512];
+   va_list ap;
+   if (!log_cb)
+      return;
+   va_start(ap, fmt);
+   vsnprintf(buf, sizeof(buf), fmt, ap);
+   va_end(ap);
+   log_cb(level, CORE_NAME ": [netplay] %s\n", buf);
+}
+
+/* --- configuration file ---------------------------------------------------- */
+
+static void npgl_conf_defaults(npgl_conf_t *c)
+{
+   memset(c, 0, sizeof(*c));
+   c->join_port  = NP_DEFAULT_PORT;
+   c->host_port  = NP_DEFAULT_PORT;
+   c->discovery  = 1;
+   c->grace_ms   = 3000;
+   snprintf(c->player_name, sizeof(c->player_name), "player");
+}
+
+static void npgl_conf_apply(npgl_conf_t *c, const char *key, const char *val)
+{
+   if (!key || !val || !*val)
+      return;
+   if (!strcmp(key, "join_ip"))
+      snprintf(c->join_ip, sizeof(c->join_ip), "%s", val);
+   else if (!strcmp(key, "join_port"))
+      c->join_port = (uint16_t)atoi(val);
+   else if (!strcmp(key, "host_port"))
+      c->host_port = (uint16_t)atoi(val);
+   else if (!strcmp(key, "player_name"))
+      snprintf(c->player_name, sizeof(c->player_name), "%s", val);
+   else if (!strcmp(key, "discovery"))
+      c->discovery = (!strcmp(val, "off") || !strcmp(val, "0") ||
+                      !strcmp(val, "false")) ? 0 : 1;
+   else if (!strcmp(key, "delay_frames"))
+      c->delay_frames = atoi(val);
+   else if (!strcmp(key, "grace_ms"))
+      c->grace_ms = atoi(val);
+}
+
+static void npgl_read_conf(npgl_conf_t *c)
+{
+   const char *sysdir = NULL;
+   char path[PATH_MAX_FALLBACK];
+   FILE *f;
+   char line[256];
+
+   npgl_conf_defaults(c);
+
+   if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &sysdir) && sysdir)
+   {
+      snprintf(path, sizeof(path), "%s/%s/%s", sysdir, NPGL_CONF_DIR, NPGL_CONF_FILE);
+      f = fopen(path, "r");
+      if (!f)
+         return;
+      while (fgets(line, sizeof(line), f))
+      {
+         char *p = line;
+         char *eq, *hash, *nl;
+         /* strip comments */
+         hash = strchr(p, '#');
+         if (hash) *hash = '\0';
+         eq = strchr(p, '=');
+         if (!eq)
+            continue;
+         *eq = '\0';
+         nl = strchr(p, '\n'); if (nl) *nl = '\0';
+         nl = strchr(p, '\r'); if (nl) *nl = '\0';
+         /* trim trailing spaces of key, leading spaces of value */
+         {
+            char *e = eq - 1;
+            while (e >= p && (*e == ' ' || *e == '\t')) { *e = '\0'; --e; }
+         }
+         {
+            char *v = eq + 1;
+            while (*v == ' ' || *v == '\t') ++v;
+            npgl_conf_apply(c, p, v);
+         }
+      }
+      fclose(f);
+      npgl_log(RETRO_LOG_INFO, "loaded %s\n", path);
+   }
+}
+
+/* --- compatibility identity -------------------------------------------------- */
+
+static void npgl_build_compat(np_compat_t *compat)
+{
+   memset(compat, 0, sizeof(*compat));
+   compat->proto_version = NP_PROTOCOL_VERSION;
+   if (!np_md5_hex_to_raw(ROM_SETTINGS.MD5, compat->md5))
+      memset(compat->md5, 0, sizeof(compat->md5)); /* unknown ROM: all-zero md5 */
+   compat->core_build_hash = np_core_build_hash(GIT_VERSION, CORE_NAME);
+}
+
+/* --- session lifecycle ---------------------------------------------------------- */
+
+static void npgl_teardown(void)
+{
+   if (g_np_session)
+   {
+      np_session_close(g_np_session, NP_DISC_USER);
+      np_session_destroy(g_np_session); /* owns + destroys the transport */
+      g_np_session = NULL;
+   }
+   g_last_status[0] = '\0';
+}
+
+void npgl_set_mode(int mode)
+{
+   g_mode = mode;
+}
+
+int npgl_get_mode(void)
+{
+   return g_mode;
+}
+
+bool npgl_active(void)
+{
+   return g_np_session != NULL &&
+          np_session_state(g_np_session) == NP_STATE_RUNNING;
+}
+
+void npgl_on_rom_loaded(void)
+{
+   npgl_conf_t conf;
+   np_compat_t compat;
+   np_transport_t *transport = NULL;
+   np_session_config_t cfg;
+   char *t_err = NULL;
+   np_addr_t host_addr;
+   int have_host_addr = 0;
+
+   if (g_mode == NPGL_MODE_DISABLED)
+      return;
+
+   npgl_teardown(); /* idempotent: fresh session per ROM */
+
+   if (EnableThreadedRenderer)
+   {
+      /* v1 limitation: the bounded-delay model steps frames from the
+       * frontend thread; the threaded renderer decouples emulation from it.
+       * Refuse to start instead of risking desync. */
+      if (!g_threaded_warned)
+      {
+         g_threaded_warned = 1;
+         npgl_log(RETRO_LOG_ERROR,
+            "netplay requires the Threaded Renderer to be DISABLED "
+            "(core option). Continuing in single-player mode.\n");
+      }
+      return;
+   }
+
+   npgl_read_conf(&conf);
+   npgl_build_compat(&compat);
+
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.delay_frames   = conf.delay_frames;   /* 0 -> session default */
+   cfg.wait_budget_us = 8000;
+   cfg.grace_us       = (int64_t)conf.grace_ms * 1000;
+   cfg.compat         = compat;
+   cfg.port           = NP_DEFAULT_PORT;
+   snprintf(cfg.player_name, sizeof(cfg.player_name), "%s", conf.player_name);
+   cfg.log_ctx        = NULL;
+
+   if (g_mode == NPGL_MODE_HOST)
+   {
+      cfg.role = NP_ROLE_HOST;
+      cfg.port = conf.host_port;
+      transport = np_transport_udp_create((int)conf.host_port, 1,
+                                          NP_DISCOVERY_PORT, &t_err);
+      if (!transport)
+      {
+         npgl_log(RETRO_LOG_ERROR, "host: cannot bind UDP port %u (%s)\n",
+                  (unsigned)conf.host_port, t_err ? t_err : "?");
+         free(t_err);
+         return;
+      }
+   }
+   else /* CLIENT */
+   {
+      cfg.role = NP_ROLE_CLIENT;
+      cfg.port = conf.join_port;
+      if (conf.join_ip[0])
+      {
+         have_host_addr = np_addr_parse_v4(conf.join_ip, conf.join_port, &host_addr);
+         if (!have_host_addr)
+         {
+            npgl_log(RETRO_LOG_ERROR, "client: invalid join_ip '%s'\n", conf.join_ip);
+            return;
+         }
+         cfg.have_host_addr = 1;
+         cfg.host_addr = host_addr;
+         transport = np_transport_udp_create(0, 0, 0, &t_err);
+      }
+      else if (conf.discovery)
+      {
+         /* Auto-discovery: bind the discovery port and join the multicast
+          * group; the first compatible ANNOUNCE is joined automatically. */
+         cfg.use_discovery = 1;
+         transport = np_transport_udp_create((int)NP_DISCOVERY_PORT, 1,
+                                             NP_DISCOVERY_PORT, &t_err);
+      }
+      else
+      {
+         npgl_log(RETRO_LOG_ERROR,
+            "client: no join_ip configured and discovery disabled; "
+            "set join_ip in %s/%s/%s or enable discovery\n",
+            "<system>", NPGL_CONF_DIR, NPGL_CONF_FILE);
+         return;
+      }
+      if (!transport)
+      {
+         npgl_log(RETRO_LOG_ERROR, "client: cannot create UDP transport (%s)\n",
+                  t_err ? t_err : "?");
+         free(t_err);
+         return;
+      }
+   }
+
+   cfg.transport = transport;
+
+   g_np_session = np_session_create(&cfg);
+   if (!g_np_session)
+   {
+      npgl_log(RETRO_LOG_ERROR, "failed to create netplay session\n");
+      np_transport_destroy(transport);
+      return;
+   }
+
+   if (g_mode == NPGL_MODE_HOST)
+   {
+      if (np_session_host_start(g_np_session) != 0)
+      {
+         npgl_log(RETRO_LOG_ERROR, "host start failed\n");
+         npgl_teardown();
+         return;
+      }
+      npgl_log(RETRO_LOG_INFO,
+               "hosting on port %u (grace %d ms, delay %d). Players: join via "
+               "discovery or by setting join_ip=%s\n",
+               (unsigned)conf.host_port, conf.grace_ms,
+               cfg.delay_frames > 0 ? cfg.delay_frames : NP_DEFAULT_DELAY_FRAMES,
+               "<this device's LAN IP>");
+   }
+   else
+   {
+      if (np_session_client_join(g_np_session) != 0)
+      {
+         npgl_log(RETRO_LOG_ERROR, "client join failed\n");
+         npgl_teardown();
+         return;
+      }
+   }
+}
+
+void npgl_begin_frame(void)
+{
+   if (!g_np_session)
+      return;
+   if (np_session_state(g_np_session) != NP_STATE_RUNNING)
+      return; /* solo phase: frontend input flows normally */
+
+   {
+      int slot = np_session_local_slot(g_np_session);
+      BUTTONS keys;
+      memset(&keys, 0, sizeof(keys));
+      if (slot >= 0 && slot < 4)
+         mupen_input_capture_raw(slot, &keys);
+      np_session_begin_frame(g_np_session, np_monotonic_us());
+      np_session_submit_local_input(g_np_session, keys.Value);
+   }
+}
+
+void npgl_end_frame(void)
+{
+   if (!g_np_session)
+      return;
+
+   np_session_end_frame(g_np_session, np_monotonic_us());
+
+   /* Log status transitions (cheap: string compare per frame). */
+   {
+      char buf[160];
+      np_session_status_string(g_np_session, buf, sizeof(buf));
+      if (strcmp(buf, g_last_status) != 0)
+      {
+         snprintf(g_last_status, sizeof(g_last_status), "%s", buf);
+         npgl_log(RETRO_LOG_INFO, "%s\n", buf);
+      }
+   }
+}
+
+void npgl_on_reset(void)
+{
+   if (!g_np_session)
+      return;
+   npgl_log(RETRO_LOG_WARN,
+            "reset is not synchronized over netplay in v1; closing the "
+            "session to avoid desync. All devices must reload the content "
+            "to play together again.\n");
+   npgl_teardown();
+}
+
+void npgl_shutdown(void)
+{
+   npgl_teardown();
+}
+
+bool mupen_netplay_serve_input(int port, uint32_t *buttons)
+{
+   if (!g_np_session)
+      return false;
+   return np_session_serve_input(g_np_session, port, buttons);
+}
