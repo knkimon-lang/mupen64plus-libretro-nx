@@ -629,7 +629,7 @@ static void handle_ping_pong(np_session_t *s, const np_packet_t *pkt,
       {
          np_packet_t pong;
          if (np_pack_pong(&pong, s->session_id,
-                          (uint8_t)(p ? (p - s->peers) : NP_SLOT_NONE), echoed))
+                          (uint8_t)(p ? (int)(p - s->peers) : (int)NP_SLOT_NONE), echoed))
             send_packet(s, &pong, src);
       }
    }
@@ -823,7 +823,7 @@ void np_session_close(np_session_t *s, uint8_t reason)
    {
       np_packet_t disc;
       if (np_pack_disconnect(&disc, s->session_id,
-                             (uint8_t)(s->local_slot >= 0 ? s->local_slot : NP_SLOT_NONE),
+                             (uint8_t)(s->local_slot >= 0 ? s->local_slot : (int)NP_SLOT_NONE),
                              reason))
       {
          if (s->cfg.role == NP_ROLE_CLIENT && s->peers[0].has_addr)

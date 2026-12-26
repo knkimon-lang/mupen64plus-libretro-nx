@@ -167,7 +167,7 @@ jobs:
         run: |
           set -euo pipefail
           export NDK_ROOT="$ANDROID_NDK"
-          REPO_DIR="$GITHUB_WORKSPACE/$(basename "$GITHUB_REPOSITORY")"
+          REPO_DIR="$GITHUB_WORKSPACE"  # actions/checkout checks out directly here
           # The repository's libretro/jni/Android.mk supports arm64-v8a
           # (Application.mk APP_ABI); GLES3=1 selects the -lGLESv3 variant.
           # IMPORTANT: pass an ABSOLUTE NDK_PROJECT_PATH. ndk-build's

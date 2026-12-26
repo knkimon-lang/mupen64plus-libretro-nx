@@ -21,6 +21,11 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+/* struct ip_mreq / IP_ADD_MEMBERSHIP / IP_MULTICAST_* are BSD extensions:
+ * glibc hides them unless _DEFAULT_SOURCE (or _GNU_SOURCE) is visible. */
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 #endif
 
 #include <string.h>

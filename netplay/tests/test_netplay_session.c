@@ -484,7 +484,7 @@ static void test_reorder_buffering(void)
    uint32_t served = 0;
    np_session_serve_input(host->sess, 1, &served);
    np_session_end_frame(host->sess, np_monotonic_us());
-   CHECK(served == (client->base | (Fcheck - D & 0x0FFFFFFFu)),
+   CHECK(served == (client->base | ((Fcheck - D) & 0x0FFFFFFFu)),
          "frame after reordering serves the correct value");
 
    devices_reset();
