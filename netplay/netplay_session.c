@@ -884,7 +884,7 @@ static void handle_ping_pong(np_session_t *s, const np_packet_t *pkt,
       if (s->cfg.role == NP_ROLE_HOST)
       {
          np_packet_t pong;
-         int slot_for_pong = (p != NULL) ? (int)(p - s->peers) : NP_SLOT_NONE;
+         int slot_for_pong = (p != NULL) ? (int)(p - s->peers) : (int)NP_SLOT_NONE;
          if (np_pack_pong(&pong, s->session_id, (uint8_t)slot_for_pong, echoed))
             send_packet(s, &pong, src);
       }
@@ -1665,8 +1665,8 @@ static bool validate_config(const np_session_config_t *cfg, char **err)
    if (cfg->transport == NULL) { SET_ERR("missing transport"); return false; }
    if (cfg->role != NP_ROLE_HOST && cfg->role != NP_ROLE_CLIENT)
    { SET_ERR("invalid role"); return false; }
-   if (cfg->port != 0 && (cfg->port < 1 || cfg->port > 65535))
-   { SET_ERR("port out of range (1-65535)"); return false; }
+   /* cfg->port is uint16_t: its range is inherently 0..65535, so only the
+    * "unset (0)" case needs an explicit check (host must provide one). */
    if (cfg->role == NP_ROLE_HOST && cfg->port == 0)
    { SET_ERR("host requires an explicit port"); return false; }
    if (cfg->local_input_port < 0 || cfg->local_input_port > 3)
@@ -1677,9 +1677,11 @@ static bool validate_config(const np_session_config_t *cfg, char **err)
    { SET_ERR("grace_us out of range (0..60s)"); return false; }
    if (cfg->host_lost_desync_us < 0)
    { SET_ERR("host_lost_desync_us must be >= 0"); return false; }
+   /* host_addr.port is uint16_t (range inherently 0..65535); a manual host
+    * address must still specify a real port (non-zero). */
    if (cfg->role == NP_ROLE_CLIENT && cfg->have_host_addr &&
-       (cfg->host_addr.port < 1 || cfg->host_addr.port > 65535))
-   { SET_ERR("host_addr port out of range"); return false; }
+       cfg->host_addr.port == 0)
+   { SET_ERR("host_addr port must not be 0"); return false; }
    return true;
 #undef SET_ERR
 }
