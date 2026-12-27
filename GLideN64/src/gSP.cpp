@@ -177,8 +177,9 @@ void gSPMatrix( u32 matrix, u8 param )
 		if (param & G_MTX_LOAD) {
 			CopyMatrix( gSP.matrix.projection, mtx );
 			// Viewport detection: a fresh projection load typically corresponds
-			// to a per-player camera setup.
-			ViewportDetector::get().observeProjectionLoad();
+			// to a per-player camera setup. The matrix itself is hashed and
+			// attributed to the active view (player-identity evidence).
+			ViewportDetector::get().observeProjectionLoad(mtx);
 		} else
 			MultMatrix2( gSP.matrix.projection, mtx );
 	} else {
@@ -190,9 +191,12 @@ void gSPMatrix( u32 matrix, u8 param )
 				DebugMsg(DEBUG_NORMAL | DEBUG_ERROR, "// Modelview stack overflow\n");
 		}
 
-		if (param & G_MTX_LOAD)
+		if (param & G_MTX_LOAD) {
 			CopyMatrix( gSP.matrix.modelView[gSP.matrix.modelViewi], mtx );
-		else
+			// Viewport detection: model-view camera change for the active
+			// view (player-identity evidence).
+			ViewportDetector::get().observeModelViewLoad(mtx);
+		} else
 			MultMatrix2( gSP.matrix.modelView[gSP.matrix.modelViewi], mtx );
 		gSP.changed |= CHANGED_LIGHT | CHANGED_LOOKAT;
 	}

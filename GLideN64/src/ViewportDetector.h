@@ -51,7 +51,12 @@ public:
    void observeColorImage(u32 address);
    void observeDList();
    void observeGspViewport(f32 width, f32 height);
-   void observeProjectionLoad();
+   /* Camera evidence for player<->view identity correlation: a projection
+    * matrix load (also feeds the projection-split evidence counter) or a
+    * model-view matrix load. Each is hashed and associated with the view
+    * (scissor rect) that was the active pass at load time. */
+   void observeProjectionLoad(const f32 mtx[4][4]);
+   void observeModelViewLoad(const f32 mtx[4][4]);
 
    /* End of output frame: aggregate accumulated signals, normalize scissor
     * rectangles to VI pixel space and feed the detection subsystem. Called
@@ -74,6 +79,20 @@ private:
 
    void addRect(f32 x0, f32 y0, f32 x1, f32 y1);
    void resetFrameState();
+
+   /* Per-rect camera evidence for this frame (identity correlation): the
+    * last projection / model-view matrix hash loaded while this rect's
+    * scissor was the active render pass. m_camDirty marks rects whose
+    * camera changed this frame. */
+   u32          m_camProj[VP_MAX_INPUT_RECTS];
+   u32          m_camMv[VP_MAX_INPUT_RECTS];
+   bool         m_camDirty[VP_MAX_INPUT_RECTS];
+
+   /* Record a matrix load against the view whose scissor is currently
+    * active (the most recent scissor). No scissor yet => skipped
+    * (conservative: unattributable evidence is dropped). */
+   void recordCameraHash(bool projection, const f32 mtx[4][4]);
+   int  findLastScissorRect(void) const;
 
    NativeRect   m_rects[VP_MAX_INPUT_RECTS];
    unsigned     m_rectCount;

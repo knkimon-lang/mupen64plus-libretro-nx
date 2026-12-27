@@ -11,12 +11,49 @@
 #include <math.h>
 #include <string.h>
 #include "ViewportDetector.h"
+#include "viewport_identity.h"
 
 /* Tolerance (in native RDP scissor units) for treating two observed scissor
  * rectangles as the same viewport when accumulating within a frame. Native
  * units span roughly 0..1023 across the framebuffer, so distinct viewports
  * are separated by far more than this. */
 #define VP_ADAPTER_DEDUP_TOL 2.0f
+
+/* --- camera-matrix hashing (identity correlation evidence) ---------------- */
+
+/* FNV-1a over the raw 64 bytes of the matrix. Never returns 0 (0 is the
+ * identity module's "no camera change" sentinel). */
+static u32 hash_matrix_fnv(const f32 mtx[4][4])
+{
+   const unsigned char *p = (const unsigned char *)mtx;
+   u32 h = 2166136261u;
+   for (unsigned i = 0; i < 64u; ++i)
+   {
+      h ^= (u32)p[i];
+      h *= 16777619u;
+   }
+   return h ? h : 1u;
+}
+
+/* Deterministically combine the per-frame projection / model-view hashes.
+ * A matrix not loaded this frame folds in a fixed sentinel so the combined
+ * value is stable across frames as long as the load pattern and the matrix
+ * contents are stable. */
+static u32 combine_camera_hashes(u32 proj, u32 mv)
+{
+   const u32 UNLOADED = 0x9E3779B9u;
+   const u32 a = proj ? proj : UNLOADED;
+   const u32 b = mv ? mv : UNLOADED;
+   u32 h = 2166136261u;
+   const u32 vals[2] = { a, b };
+   for (int v = 0; v < 2; ++v)
+      for (int sh = 0; sh < 32; sh += 8)
+      {
+         h ^= (vals[v] >> sh) & 0xFFu;
+         h *= 16777619u;
+      }
+   return h ? h : 1u;
+}
 
 static inline int round_f32_to_i32(f32 v)
 {
@@ -39,6 +76,9 @@ ViewportDetector::ViewportDetector()
 {
    memset(m_rects, 0, sizeof(m_rects));
    memset(m_colorImages, 0, sizeof(m_colorImages));
+   memset(m_camProj, 0, sizeof(m_camProj));
+   memset(m_camMv, 0, sizeof(m_camMv));
+   memset(m_camDirty, 0, sizeof(m_camDirty));
 }
 
 ViewportDetector & ViewportDetector::get()
@@ -66,6 +106,9 @@ void ViewportDetector::resetFrameState()
    m_projectionCount = 0;
    memset(m_rects, 0, sizeof(m_rects));
    memset(m_colorImages, 0, sizeof(m_colorImages));
+   memset(m_camProj, 0, sizeof(m_camProj));
+   memset(m_camMv, 0, sizeof(m_camMv));
+   memset(m_camDirty, 0, sizeof(m_camDirty));
 }
 
 void ViewportDetector::addRect(f32 x0, f32 y0, f32 x1, f32 y1)
@@ -130,9 +173,53 @@ void ViewportDetector::observeGspViewport(f32 width, f32 height)
       m_gspViewportSet = true;
 }
 
-void ViewportDetector::observeProjectionLoad()
+void ViewportDetector::observeProjectionLoad(const f32 mtx[4][4])
 {
    m_projectionCount++;
+   recordCameraHash(true, mtx);
+}
+
+void ViewportDetector::observeModelViewLoad(const f32 mtx[4][4])
+{
+   recordCameraHash(false, mtx);
+}
+
+/* Associate a matrix load with the view whose scissor is the currently
+ * active render pass (the most recent scissor of this frame). Loads that
+ * happen before any scissor is unattributable and are dropped (conservative:
+ * the identity correlator only ever sees evidence it can tie to a view). */
+void ViewportDetector::recordCameraHash(bool projection, const f32 mtx[4][4])
+{
+   if (!m_hasLastScissor)
+      return;
+   const int idx = findLastScissorRect();
+   if (idx < 0)
+      return;
+   const u32 h = hash_matrix_fnv(mtx);
+   if (projection)
+      m_camProj[idx] = h;
+   else
+      m_camMv[idx] = h;
+   m_camDirty[idx] = true;
+}
+
+int ViewportDetector::findLastScissorRect(void) const
+{
+   /* Normalize the last scissor like addRect() does (ordered corners). */
+   const f32 x0 = m_lastUlx < m_lastLrx ? m_lastUlx : m_lastLrx;
+   const f32 x1 = m_lastUlx < m_lastLrx ? m_lastLrx : m_lastUlx;
+   const f32 y0 = m_lastUly < m_lastLry ? m_lastUly : m_lastLry;
+   const f32 y1 = m_lastUly < m_lastLry ? m_lastLry : m_lastUly;
+   for (int i = (int)m_rectCount - 1; i >= 0; --i)
+   {
+      const NativeRect &r = m_rects[i];
+      if (fabsf(r.x0 - x0) < VP_ADAPTER_DEDUP_TOL &&
+          fabsf(r.y0 - y0) < VP_ADAPTER_DEDUP_TOL &&
+          fabsf(r.x1 - x1) < VP_ADAPTER_DEDUP_TOL &&
+          fabsf(r.y1 - y1) < VP_ADAPTER_DEDUP_TOL)
+         return i;
+   }
+   return -1;
 }
 
 void ViewportDetector::endFrame(u32 viWidth, u32 viHeight)
@@ -188,6 +275,12 @@ void ViewportDetector::endFrame(u32 viWidth, u32 viHeight)
    const f32 scaleX = haveVi ? ((f32)viWidth / refW) : 1.0f;
    const f32 scaleY = haveVi ? ((f32)viHeight / refH) : 1.0f;
 
+   /* Per-view camera evidence aligned 1:1 with in.rects[] (identity
+    * correlation): combined projection/model-view hash for rects whose
+    * camera changed this frame, 0 = no camera change. */
+   u32 cam_hashes[VP_MAX_INPUT_RECTS];
+   memset(cam_hashes, 0, sizeof(cam_hashes));
+
    in.rect_count = 0;
    for (unsigned i = 0; i < feedCount && in.rect_count < VP_MAX_INPUT_RECTS; ++i)
    {
@@ -210,7 +303,12 @@ void ViewportDetector::endFrame(u32 viWidth, u32 viHeight)
          r.height = round_f32_to_i32(feed[i].y1 - feed[i].y0);
       }
       if (r.width >= 2 && r.height >= 2)
-         in.rects[in.rect_count++] = r;
+      {
+         in.rects[in.rect_count] = r;
+         cam_hashes[in.rect_count] =
+             m_camDirty[i] ? combine_camera_hashes(m_camProj[i], m_camMv[i]) : 0u;
+         in.rect_count++;
+      }
    }
 
    in.out_width  = haveVi ? viWidth  : (refW > 0.0f ? (u32)refW : 0u);
@@ -228,6 +326,13 @@ void ViewportDetector::endFrame(u32 viWidth, u32 viHeight)
    in.frame = m_frameCounter++;
 
    vp_process_frame(&in);
+
+   /* Feed the evidence-based player<->view identity correlator with this
+    * frame's observed views + camera hashes. The per-slot input-change
+    * events were fed earlier in the frame by the netplay glue (inputs are
+    * consumed before the game renders), so the correlation window sees
+    * input-then-camera causality in the right order. */
+   vp_identity_observe_views(in.rects, cam_hashes, in.rect_count);
 
    resetFrameState();
 }

@@ -38,6 +38,7 @@
 #include "viewport.h"
 #include "netplay_viewport.h"
 #include "viewport_isolation.h"
+#include "viewport_identity.h"
 #include "api/m64p_types.h"
 #include "api/m64p_plugin.h"
 #include "main/rom.h"
@@ -93,6 +94,11 @@ static int           g_npv_optin = 0;
 /* Publisher-monotonic generation for renderer isolation targets: bumped on
  * every publish so vpi_publish() can reject stale/duplicate targets. */
 static uint32_t      g_npv_publish_gen = 0;
+
+/* Last-seen input hash per frontend/netplay port (0-3), for the identity
+ * correlator's input side. Reset on session teardown (fresh per session). */
+static uint32_t      g_npv_input_hash[4];
+static int           g_npv_input_hash_valid[4];
 
 /* --- logging ------------------------------------------------------------- */
 
@@ -237,6 +243,9 @@ static void npgl_teardown(void)
     * HERE so a previous session's viewport selection can never leak into
     * solo play, the next session, or a reloaded ROM (§4). */
    vpi_clear();
+   /* Identity evidence state is per-session: start clean. */
+   memset(g_npv_input_hash, 0, sizeof(g_npv_input_hash));
+   memset(g_npv_input_hash_valid, 0, sizeof(g_npv_input_hash_valid));
 }
 
 void npgl_set_mode(int mode)
@@ -408,6 +417,37 @@ static void npgl_capture_local_input(void *ctx, int port, uint32_t *buttons)
       *buttons = keys.Value;
 }
 
+/* Feed per-port input hashes to the identity correlator (input side of the
+ * player<->view evidence). Uses the SERVED state - exactly what the game
+ * consumes this frame (local port: own captured input; remote ports:
+ * relayed inputs), which is deterministic across devices. Only runs while a
+ * session is RUNNING: 4 tiny FNV-1a hashes + compares per frame (§12). */
+static void npgl_feed_identity_inputs(void)
+{
+   if (!g_np_session ||
+       np_session_state(g_np_session) != NP_STATE_RUNNING)
+      return;
+   for (int port = 0; port < 4; ++port)
+   {
+      uint32_t v = 0;
+      (void)np_session_serve_input(g_np_session, port, &v);
+      uint32_t h = 2166136261u;
+      for (int b = 0; b < 4; ++b)
+      {
+         h ^= (v >> (8 * b)) & 0xFFu;
+         h *= 16777619u;
+      }
+      if (h == 0u)
+         h = 1u;
+      if (!g_npv_input_hash_valid[port] || h != g_npv_input_hash[port])
+      {
+         g_npv_input_hash[port] = h;
+         g_npv_input_hash_valid[port] = 1;
+         vp_identity_input_changed(port, h);
+      }
+   }
+}
+
 void npgl_begin_frame(void)
 {
    if (!g_np_session)
@@ -416,6 +456,9 @@ void npgl_begin_frame(void)
     * wait for remote inputs and publishes the immutable served states. It
     * is a no-op unless RUNNING, so the solo phase flows normally. */
    np_session_begin_frame(g_np_session, np_monotonic_us());
+   /* Report this frame's input changes BEFORE rendering so the identity
+    * correlator sees input-then-camera causality in order. */
+   npgl_feed_identity_inputs();
 }
 
 void npgl_end_frame(void)
