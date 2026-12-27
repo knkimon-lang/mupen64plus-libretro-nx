@@ -654,6 +654,14 @@ void vp_process_frame(const vp_frame_input_t *in)
 
    s->frame_counter++;
 
+   /* Remember the output (VI) dimensions so the isolation bridge can express
+    * a viewport rect and its VI space consistently (0 => unknown). */
+   if (in->out_width > 0 && in->out_height > 0)
+   {
+      s->out_width = in->out_width;
+      s->out_height = in->out_height;
+   }
+
    /* 1. Validate + dedup candidate rects reported by the video plugin. */
    vp_rect_t rects[VP_MAX_INPUT_RECTS];
    unsigned n_rects = vp_detect_filter_rects(in->rects, in->rect_count,

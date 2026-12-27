@@ -27,6 +27,7 @@
 #include <Graphics/Parameters.h>
 #include <Graphics/ColorBufferReader.h>
 #include "DisplayWindow.h"
+#include "viewport_isolation.h"
 
 using namespace std;
 using namespace graphics;
@@ -1583,6 +1584,30 @@ void FrameBufferList::renderBuffer()
 						hOffset + dstX1,
 						vOffset + static_cast<s32>(dstY1*dstScaleY) };
 
+	// Per-player viewport isolation (netplay). DORMANT by default: the target
+	// is only ever set when a VERIFIED game profile passes every decision gate
+	// (netplay_viewport) AND the operator explicitly opted in. When inactive the
+	// normal full-screen path below is byte-identical. Interlaced output
+	// (pNextBuffer != nullptr) is intentionally left on the normal path.
+	if (pNextBuffer == nullptr)
+	{
+		vp_isolation_target_t npv_iso = {};
+		if (vpi_get_target(&npv_iso) && npv_iso.active)
+		{
+			int32_t iso_src[4] = { srcCoord[0], srcCoord[1], srcCoord[2], srcCoord[3] };
+			int32_t iso_dst[4] = { dstCoord[0], dstCoord[1], dstCoord[2], dstCoord[3] };
+			int32_t out_src[4], out_dst[4];
+			vpi_map_viewport(iso_src, iso_dst, npv_iso.x, npv_iso.y,
+					 npv_iso.width, npv_iso.height,
+					 (int32_t)npv_iso.vi_width, (int32_t)npv_iso.vi_height,
+					 out_src, out_dst);
+			srcCoord[0] = out_src[0]; srcCoord[1] = out_src[1];
+			srcCoord[2] = out_src[2]; srcCoord[3] = out_src[3];
+			dstCoord[0] = out_dst[0]; dstCoord[1] = out_dst[1];
+			dstCoord[2] = out_dst[2]; dstCoord[3] = out_dst[3];
+		}
+	}
+
 	ObjectHandle readBuffer;
 
 	if (pFilteredBuffer->m_pTexture->frameBufferTexture == CachedTexture::fbMultiSample) {
@@ -1808,3 +1833,4 @@ void calcCoordsScales(const FrameBuffer * _pBuffer, f32 & _scaleX, f32 & _scaleY
 	_scaleX = 1.0f / f32(bufferWidth);
 	_scaleY = 1.0f / f32(bufferHeight);
 }
+

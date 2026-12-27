@@ -237,6 +237,12 @@ void vp_get_result(vp_detection_result_t *out);
  * re-targeting a viewport. */
 bool vp_isolation_safe(void);
 
+/* Output (VI) dimensions of the most recent processed frame, in the SAME pixel
+ * space as vp_detection_result_t.viewports[]. 0 = unknown (no frame yet). The
+ * netplay isolation bridge uses this so a viewport rect and its VI reference
+ * dimensions are always expressed consistently. */
+void vp_get_output_size(uint32_t *width, uint32_t *height);
+
 /* ------------------------------------------------------------------ */
 /* Profiles                                                            */
 /* ------------------------------------------------------------------ */

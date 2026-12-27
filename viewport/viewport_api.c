@@ -147,6 +147,15 @@ bool vp_isolation_safe(void)
    return g_vp_state.result.isolation_safe;
 }
 
+void vp_get_output_size(uint32_t *width, uint32_t *height)
+{
+   vp_ensure_init();
+   if (width)
+      *width = g_vp_state.out_width;
+   if (height)
+      *height = g_vp_state.out_height;
+}
+
 /* ------------------------------------------------------------------ */
 /* Profiles (public wrappers)                                          */
 /* ------------------------------------------------------------------ */

@@ -145,6 +145,7 @@ jobs:
                    viewport/viewport_detect.c \
                    viewport/viewport_api.c \
                    viewport/netplay_viewport.c \
+                   viewport/viewport_isolation.c \
                    netplay/netplay_proto.c \
                    netplay/netplay_session.c \
                    netplay/netplay_transport_udp.c; do

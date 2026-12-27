@@ -37,6 +37,7 @@
 #include "netplay_transport.h"
 #include "viewport.h"
 #include "netplay_viewport.h"
+#include "viewport_isolation.h"
 #include "api/m64p_types.h"
 #include "api/m64p_plugin.h"
 #include "main/rom.h"
@@ -462,6 +463,33 @@ void npgl_update_viewport_target(void)
          npgl_log(RETRO_LOG_INFO, "viewport target: %s\n",
                   g_npv_target.reason ? g_npv_target.reason : "?");
    }
+
+    /* Renderer-side isolation bridge: publish the gated decision to the
+     * GLideN64 presentation hook (FrameBufferList::renderBuffer). DORMANT
+     * unless use_viewport is true (VERIFIED profile + explicit opt-in + every
+     * netplay_viewport gate). When not targeting a viewport the target is
+     * cleared, so the renderer keeps the original full-screen path. The rect
+     * is in VI output pixels; vp_get_output_size() supplies the matching VI
+     * dimensions so the mapping is space-consistent. Same-thread contract:
+     * netplay requires the Threaded Renderer disabled, so this (emulation
+     * thread) and renderBuffer run on one thread. */
+    if (g_npv_target.use_viewport)
+    {
+       vp_isolation_target_t iso;
+       memset(&iso, 0, sizeof(iso));
+       iso.active = true;
+       iso.player_slot = g_npv_target.player_slot;
+       iso.x = g_npv_target.rect.x;
+       iso.y = g_npv_target.rect.y;
+       iso.width = g_npv_target.rect.width;
+       iso.height = g_npv_target.rect.height;
+       vp_get_output_size(&iso.vi_width, &iso.vi_height);
+       vpi_set_target(&iso);
+    }
+    else
+    {
+       vpi_clear();
+    }
 }
 
 bool npgl_get_viewport_target(npv_target_t *out)

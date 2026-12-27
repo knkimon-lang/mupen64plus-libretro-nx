@@ -95,6 +95,13 @@ typedef struct {
 
    /* Cached profile match (recomputed only when game info changes). */
    const vp_profile_t *profile;
+
+   /* Output (VI) dimensions of the most recent processed frame, in the same
+    * pixel space as result.viewports[]. 0 = unknown. Used by the netplay
+    * isolation bridge so a viewport rect and its VI dimensions are always
+    * expressed in one consistent space. */
+   uint32_t      out_width;
+   uint32_t      out_height;
 } vp_state_t;
 
 extern vp_state_t g_vp_state;

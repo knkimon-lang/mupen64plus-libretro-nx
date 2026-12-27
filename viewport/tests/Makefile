@@ -16,9 +16,10 @@ SRC := \
 	$(VP_DIR)/viewport_profiles.c \
 	$(VP_DIR)/viewport_detect.c \
 	$(VP_DIR)/viewport_api.c \
-	$(VP_DIR)/netplay_viewport.c
+	$(VP_DIR)/netplay_viewport.c \
+	$(VP_DIR)/viewport_isolation.c
 
-TESTS := test_viewport test_netplay_viewport
+TESTS := test_viewport test_netplay_viewport test_viewport_isolation
 
 .PHONY: all test clean
 
@@ -29,6 +30,9 @@ test_viewport: test_viewport.c $(SRC) $(VP_DIR)/viewport.h $(VP_DIR)/viewport_in
 
 test_netplay_viewport: test_netplay_viewport.c $(SRC) $(VP_DIR)/viewport.h $(VP_DIR)/netplay_viewport.h
 	$(CC) $(CFLAGS) -o $@ test_netplay_viewport.c $(SRC)
+
+test_viewport_isolation: test_viewport_isolation.c $(VP_DIR)/viewport_isolation.c $(VP_DIR)/viewport_isolation.h
+	$(CC) $(CFLAGS) -o $@ test_viewport_isolation.c $(VP_DIR)/viewport_isolation.c
 
 test: $(TESTS)
 	@fail=0; \
