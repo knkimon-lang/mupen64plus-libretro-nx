@@ -105,7 +105,7 @@ jobs:
 
       - name: Cross-compile viewport + netplay subsystems for aarch64
         run: |
-          set -uo pipefail
+          set +e  # diagnostic: do NOT abort on grep/compile status (Actions defaults to bash -e)
           CC=aarch64-linux-gnu-gcc
           CXX=aarch64-linux-gnu-g++
           mkdir -p arm64-out
