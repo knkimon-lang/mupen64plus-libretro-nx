@@ -538,16 +538,50 @@ static void test_late_join_symmetry(void)
    np_stats_t stc2;
    np_session_get_stats(c2->sess, &stc2);
    uint32_t F = stc2.np_frame;
+   CHECK(np_session_state(c2->sess) == NP_STATE_RUNNING,
+         "late joiner still RUNNING at final serve check");
    np_session_begin_frame(c2->sess, np_monotonic_us());
    np_session_submit_local_input(c2->sess, device_input(c2, F));
-   uint32_t v0 = 0, v1 = 0;
-   np_session_serve_input(c2->sess, 0, &v0);
-   np_session_serve_input(c2->sess, 1, &v1);
+   uint32_t v0 = 0xDEADBEEFu, v1 = 0xDEADBEEFu;
+   bool srv0 = np_session_serve_input(c2->sess, 0, &v0);
+   bool srv1 = np_session_serve_input(c2->sess, 1, &v1);
    np_session_end_frame(c2->sess, np_monotonic_us());
-   CHECK(v0 == (host->base | ((F - TEST_DELAY) & 0x0FFFFFFFu)),
-         "late joiner serves host input after warmup");
-   CHECK(v1 == (c1->base | ((F - TEST_DELAY) & 0x0FFFFFFFu)),
-         "late joiner serves RELAYED client1 input after warmup");
+   uint32_t exp0 = host->base | ((F - TEST_DELAY) & 0x0FFFFFFFu);
+   uint32_t exp1 = c1->base | ((F - TEST_DELAY) & 0x0FFFFFFFu);
+   if (v0 != exp0 || v1 != exp1)
+   {
+      /* Self-describing failure dump: state, serve returns, actual vs
+       * expected, and the counters that reveal WHICH path produced the
+       * value (neutral fallback vs stale ring vs state transition). */
+      np_stats_t sta2;
+      np_session_get_stats(c2->sess, &sta2);
+      np_stats_t stah;
+      np_session_get_stats(host->sess, &stah);
+      np_stats_t sta1;
+      np_session_get_stats(c1->sess, &sta1);
+      fprintf(stderr,
+              "  DIAG [test_late_join_symmetry] serve values (line %d):\n"
+              "    c2 state=%s serve0=%d serve1=%d F=%u\n"
+              "    v0=%08X exp0=%08X | v1=%08X exp1=%08X\n"
+              "    c2: frame=%u degraded=%llu neutral=%llu self_neutral=%llu late_deg=%llu desynced=%d host_reach=%d\n"
+              "    host: frame=%u degraded=%llu | c1: frame=%u degraded=%llu neutral=%llu\n",
+              __LINE__, np_state_name(np_session_state(c2->sess)),
+              (int)srv0, (int)srv1, (unsigned)F,
+              (unsigned)v0, (unsigned)exp0, (unsigned)v1, (unsigned)exp1,
+              (unsigned)sta2.np_frame,
+              (unsigned long long)sta2.degraded_frames,
+              (unsigned long long)sta2.neutral_frames,
+              (unsigned long long)sta2.self_neutral_frames,
+              (unsigned long long)sta2.late_degrade_events,
+              sta2.desynced, sta2.host_reachable,
+              (unsigned)stah.np_frame,
+              (unsigned long long)stah.degraded_frames,
+              (unsigned)sta1.np_frame,
+              (unsigned long long)sta1.degraded_frames,
+              (unsigned long long)sta1.neutral_frames);
+   }
+   CHECK(v0 == exp0, "late joiner serves host input after warmup");
+   CHECK(v1 == exp1, "late joiner serves RELAYED client1 input after warmup");
 
    devices_reset();
 }
