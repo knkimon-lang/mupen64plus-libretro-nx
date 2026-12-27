@@ -332,10 +332,20 @@ Netplay works with and **without** viewport detection:
   complete-screen rendering. Nothing is cropped. Netplay runs normally.
 * **Confirmed split-screen + verified profile mapping + explicit
   `viewport_render=on`** → the device computes its target viewport
-  (`npgl_get_viewport_target()`): the live detected rect of the
-  profile-verified viewport index for the local slot. Spatial ordering is
-  never treated as player identity; `isolation_safe` alone is not treated
-  as renderer-isolation proof.
+  (`npgl_get_viewport_target()`, now including the selected `view_index`):
+  the live detected rect of the profile-verified viewport index for the
+  local slot. Spatial ordering is never treated as player identity;
+  `isolation_safe` alone is not treated as renderer-isolation proof.
+* **Player identity is evidence-based (v2.1)**: a runtime correlator
+  (`viewport/viewport_identity.c`) attributes views to logical slots from
+  observed behaviour — player P's input change + exactly one view's camera
+  (hashed projection/model-view matrices per render pass) changing within a
+  3-frame window = one unambiguous attribution event; ≥5 consistent events
+  yield an advisory CANDIDATE (never VERIFIED). Gate **G7**: if that
+  candidate contradicts the verified profile's mapping (geometric overlap
+  test), the device keeps full screen — runtime evidence wins, contested
+  mappings never isolate. See `viewport/README.md` §7 and
+  `viewport/COMPATIBILITY.md` §3.
 * **Renderer-side presentation** of that target is now IMPLEMENTED as an
   explicitly gated, dormant hook in GLideN64 (`FrameBufferList::renderBuffer`).
   When — and only when — a VERIFIED profile passes every decision gate and the

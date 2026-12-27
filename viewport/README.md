@@ -16,13 +16,19 @@ The design goal, stated plainly:
 
 | File | Role |
 |------|------|
-| `viewport.h` | Public C API: types, classification enums, frame input, result, profiles. |
+| `viewport.h` | Public C API: types, classification enums, frame input, result, profiles (+ validation-status lifecycle). |
 | `viewport_internal.h` | Internal state + tunables + helper prototypes. |
 | `viewport_id.c` | Game identification: stable id, region/revision, retail / modified / homebrew flags. |
-| `viewport_profiles.c` | Per-game profile database + lookup (MD5 / CRC / cartridge-id). |
+| `viewport_profiles.c` | Per-game profile database + lookup (MD5 / CRC / cartridge-id, revision/country pins, modified-ROM MD5-only rule). |
 | `viewport_detect.c` | Detection core: rect filtering, classification, temporal stability, confidence, status, player mapping, per-frame orchestration. |
-| `viewport_api.c` | Public API implementation: lifecycle, game info, result getters, names. |
+| `viewport_api.c` | Public API implementation: lifecycle, game info, result getters, names; `vp_reset()` also clears any renderer isolation target. |
+| `netplay_viewport.[ch]` | Gated per-device decision layer (7 gates incl. runtime identity conflict). |
+| `viewport_identity.[ch]` | Evidence-based player↔view correlation (behavioural input→camera attribution; CANDIDATE-grade, never VERIFIED). |
+| `viewport_isolation.[ch]` | Renderer isolation: self-describing target state (session/slot/view/profile-version/generation), stale rejection, pure crop+letterbox geometry, hook-time alignment preconditions. |
 | `tests/test_viewport.c` | Standalone unit tests (no emulator / GPU required). |
+| `tests/test_netplay_viewport.c` | Decision-gate matrix tests. |
+| `tests/test_viewport_identity.c` | Identity-correlation tests (attribution, ambiguity, invalidation). |
+| `tests/test_viewport_isolation.c` | Geometry + target-state + alignment-precondition tests. |
 | `tests/Makefile` | Builds and runs the unit tests with any C11 compiler. |
 
 The subsystem is **pure logic**: it depends only on the C standard library. It
@@ -204,8 +210,10 @@ one gated decision:
 
 Hard rules enforced (and unit-tested, `tests/test_netplay_viewport.c`):
 
-* Spatial ordering is **never** proof of player identity — a *verified*
-  profile mapping is required (theoretical profiles never enable rendering).
+* Spatial ordering is **never** proof of player identity — a *VERIFIED*
+  profile mapping is required. The profile status lifecycle is
+  DETECTED / CANDIDATE / VERIFIED / UNSUPPORTED / INVALIDATED; only VERIFIED
+  passes gate G3 (zero-init = DETECTED, never isolating).
 * `isolation_safe` alone is **not** proof that renderer isolation would
   succeed; detection confidence and verified rendering capability are
   separate gates (G3 + G4).
@@ -213,18 +221,53 @@ Hard rules enforced (and unit-tested, `tests/test_netplay_viewport.c`):
   differs from the profile's expected layout (menu, cutscene, mode switch),
   the device falls back to full screen (G5).
 * `DYNAMIC` / `CUSTOM` / `UNKNOWN` / `PROVISIONAL` never qualify.
+* **G7 (identity conflict)**: if the behavioural correlator
+  (`viewport_identity.c`) holds a stable CANDIDATE for the local slot whose
+  view does not substantially overlap the profile-mapped viewport
+  (geometric rect comparison), the device falls back to full screen —
+  runtime evidence wins, contested mappings never isolate.
 
 The query interface for renderers/frontends is `npgl_get_viewport_target()`
-(`libretro/netplay_glue.h`).
+(`libretro/netplay_glue.h`); the target now also carries the selected
+`view_index` (the exact detected view chosen — never positional guessing).
 
-**Renderer-side presentation is deliberately not enabled in v1**: per the
-project rules, no game may be advertised as supported until its viewport
-mapping AND full-screen rendering were validated on real hardware. The
-implementation guidance for that future step (isolate at the
-framebuffer→window presentation transform, preserving projection/scissor/
-depth state and per-player HUD; never crop a final screenshot blindly;
-never alter the default path) is documented there and in
-`viewport/COMPATIBILITY.md`.
+### Renderer-side presentation pipeline (implemented; DORMANT by design)
+
+The full pipeline is implemented and unit-tested, but **no game is enabled**
+(no VERIFIED profiles exist — creating one requires the real-hardware
+runbook in `COMPATIBILITY.md` §1/§6):
+
+1. **Evidence**: GLideN64 `gSPMatrix` hooks hash projection AND model-view
+   matrix loads and attribute each to the view whose scissor is the active
+   pass; `ViewportDetector::endFrame()` feeds
+   `vp_identity_observe_views(rects, cam_hashes, n)` after detection. The
+   netplay glue feeds per-port SERVED-input hashes at `begin_frame`
+   (`vp_identity_input_changed`). Correlation: player P's input change +
+   exactly one view's camera change within a 3-frame window = one
+   unambiguous attribution event; ≥5 consistent events ⇒ CANDIDATE
+   (advisory only — correlation NEVER reports VERIFIED).
+2. **Decision**: `npv_evaluate()` (7 gates + G7) ⇒ `npv_target_t`
+   {use_viewport, player_slot, view_index, rect, reason}.
+3. **Bridge** (`netplay_glue.c`): publishes a self-describing
+   `vp_isolation_target_t` (session_id, slot, view_index, profile_version,
+   monotonic generation) via `vpi_publish()` — stale/duplicate generations
+   are rejected; publish-or-CLEAR every frame; cleared on session teardown
+   and on `vp_reset()` (ROM change/reset), so a previous game's selection
+   can never leak.
+4. **Presentation** (`GLideN64 FrameBufferList::renderBuffer`): a gated hook
+   samples the player's viewport sub-rect out of the game's own composited
+   framebuffer (preserving projection/depth/per-viewport HUD — NOT a
+   screenshot crop) and expands it to the screen with aspect-preserving
+   letterboxing (pure geometry in `vpi_map_viewport`, unit-tested).
+   `vpi_check_alignment()` re-validates coordinate spaces AT HOOK TIME
+   (non-interlaced, no VI origin offsets, full-width scanout, target VI
+   width == current scanout VI width); any doubt ⇒ original full-screen.
+   Interlaced output stays on the normal path. The inactive path is
+   byte-identical.
+
+**Status: NOT-YET-VERIFIED end-to-end.** The exact blockers (no physical
+devices/ROMs in the development environment; coordinate alignment on real VI
+registers unconfirmed) are documented in `COMPATIBILITY.md` §4.
 
 ---
 
