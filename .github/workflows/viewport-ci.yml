@@ -60,8 +60,31 @@ jobs:
       - name: Netplay tests
         working-directory: netplay/tests
         run: |
-          make clean || true
-          make test
+          set +e
+          make clean >/dev/null 2>&1
+          echo "=== building netplay test suites (gcc -Wall -Wextra -Werror) ==="
+          make test_netplay_proto test_netplay_session test_netplay_loopback test_netplay_advanced 2>&1 | tee build.log
+          grep -nE "warning:|error:" build.log | head -80 | while IFS= read -r l; do
+            echo "::warning title=netplay-build::$l"
+          done
+          missing=0
+          for t in test_netplay_proto test_netplay_session test_netplay_loopback test_netplay_advanced; do
+            [ -x "./$t" ] || { echo "::error::missing test binary $t (build failed)"; missing=1; }
+          done
+          [ $missing -ne 0 ] && exit 1
+          fail=0
+          for t in test_netplay_proto test_netplay_session test_netplay_loopback test_netplay_advanced; do
+            echo "--- running $t ---"
+            ./$t 2>&1 | tee "$t.out"
+            rc=${PIPESTATUS[0]}
+            if [ $rc -ne 0 ]; then
+              fail=1
+              grep -nE "FAIL|checks," "$t.out" | head -50 | while IFS= read -r l; do
+                echo "::error title=netplay-test-failure::${t}: ${l}"
+              done
+            fi
+          done
+          exit $fail
 
   build-linux-x64:
     name: Build Linux x64 core
@@ -105,10 +128,11 @@ jobs:
 
       - name: Cross-compile viewport + netplay subsystems for aarch64
         run: |
-          set +e  # diagnostic: do NOT abort on grep/compile status (Actions defaults to bash -e)
+          set +e  # capture status per file; annotate warnings; FAIL tracked explicitly
           CC=aarch64-linux-gnu-gcc
           CXX=aarch64-linux-gnu-g++
           mkdir -p arm64-out
+          FAIL=0
           emit() {
             printf '=== %s ===\n%s\n' "$2" "$1"
             printf '%s\n' "$1" | grep -E "warning:|error:" | while IFS= read -r line; do
@@ -123,25 +147,25 @@ jobs:
                    viewport/netplay_viewport.c \
                    netplay/netplay_proto.c \
                    netplay/netplay_session.c \
-                   netplay/netplay_transport_udp.c \
-                   netplay/tests/loopback_transport.c \
-                   netplay/tests/test_netplay_proto.c \
-                   netplay/tests/test_netplay_session.c \
-                   netplay/tests/test_netplay_loopback.c \
-                   netplay/tests/test_netplay_advanced.c; do
-            o=$("${CC}" -std=c11 -O2 -Wall -Wextra \
-              -Iviewport -Inetplay -Inetplay/tests -c "${f}" \
-              -o "arm64-out/$(basename "${f}" .c).aarch64.o" 2>&1)
+                   netplay/netplay_transport_udp.c; do
+            o=$("${CC}" -std=c11 -O2 -Wall -Wextra -Werror \
+              -Iviewport -Inetplay -c "${f}" \
+              -o "arm64-out/$(basename "${f}" .c).aarch64.o" 2>&1); rc=$?
             emit "$o" "${f}"
+            [ $rc -ne 0 ] && FAIL=1
           done
           echo "== ${CXX} GLideN64/src/ViewportDetector.cpp"
-          "${CXX}" -std=c++11 -O2 -Wall -Wextra \
+          o=$("${CXX}" -std=c++11 -O2 -Wall -Wextra -Werror \
             -Iviewport -IGLideN64/src \
             -c GLideN64/src/ViewportDetector.cpp \
-            -o arm64-out/ViewportDetector.aarch64.o 2>&1 || true
-          echo "diagnostic cross-compile complete"
+            -o arm64-out/ViewportDetector.aarch64.o 2>&1); rc=$?
+          emit "$o" "ViewportDetector.cpp"
+          [ $rc -ne 0 ] && FAIL=1
+          if [ $FAIL -eq 0 ]; then echo "ARM64 cross-compilation of the subsystems: OK";
+          else echo "ARM64 cross-compilation: FAILED (see annotations)"; fi
           ls -la arm64-out || true
-          exit 0
+          file arm64-out/*.o || true
+          exit $FAIL
 
       - name: Upload arm64 objects
         uses: actions/upload-artifact@v4
