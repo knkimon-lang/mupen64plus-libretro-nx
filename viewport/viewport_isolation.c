@@ -56,6 +56,16 @@ static int32_t rclamp(double v, int32_t lo, int32_t hi)
    return (int32_t)r;
 }
 
+/* Clamp a fraction to [0,1]. */
+static double dclamp01(double v)
+{
+   if (v < 0.0)
+      return 0.0;
+   if (v > 1.0)
+      return 1.0;
+   return v;
+}
+
 void vpi_map_viewport(const int32_t in_src[4], const int32_t in_dst[4],
                       int32_t vp_x, int32_t vp_y, int32_t vp_w, int32_t vp_h,
                       int32_t vi_w, int32_t vi_h,
@@ -68,10 +78,20 @@ void vpi_map_viewport(const int32_t in_src[4], const int32_t in_dst[4],
        in_src[2] <= in_src[0] || in_src[3] <= in_src[1] ||
        in_dst[2] <= in_dst[0] || in_dst[3] <= in_dst[1])
    {
-      if (out_src) { out_src[0]=in_src?in_src[0]:0; out_src[1]=in_src?in_src[1]:0;
-                     out_src[2]=in_src?in_src[2]:0; out_src[3]=in_src?in_src[3]:0; }
-      if (out_dst) { out_dst[0]=in_dst?in_dst[0]:0; out_dst[1]=in_dst?in_dst[1]:0;
-                     out_dst[2]=in_dst?in_dst[2]:0; out_dst[3]=in_dst?in_dst[3]:0; }
+      if (out_src)
+      {
+         out_src[0] = in_src ? in_src[0] : 0;
+         out_src[1] = in_src ? in_src[1] : 0;
+         out_src[2] = in_src ? in_src[2] : 0;
+         out_src[3] = in_src ? in_src[3] : 0;
+      }
+      if (out_dst)
+      {
+         out_dst[0] = in_dst ? in_dst[0] : 0;
+         out_dst[1] = in_dst ? in_dst[1] : 0;
+         out_dst[2] = in_dst ? in_dst[2] : 0;
+         out_dst[3] = in_dst ? in_dst[3] : 0;
+      }
       return;
    }
 
@@ -81,19 +101,21 @@ void vpi_map_viewport(const int32_t in_src[4], const int32_t in_dst[4],
    const double dstH = (double)(in_dst[3] - in_dst[1]);
 
    /* Viewport position as a fraction of the VI output, clamped to [0,1]. */
-   double fx0 = (double)vp_x / (double)vi_w;
-   double fx1 = (double)(vp_x + vp_w) / (double)vi_w;
-   double fy0 = (double)vp_y / (double)vi_h;
-   double fy1 = (double)(vp_y + vp_h) / (double)vi_h;
-   if (fx0 < 0.0) fx0 = 0.0; if (fx1 > 1.0) fx1 = 1.0;
-   if (fy0 < 0.0) fy0 = 0.0; if (fy1 > 1.0) fy1 = 1.0;
-   if (fx0 > 1.0) fx0 = 1.0; if (fx1 < 0.0) fx1 = 0.0;
-   if (fy0 > 1.0) fy0 = 1.0; if (fy1 < 0.0) fy1 = 0.0;
+   double fx0 = dclamp01((double)vp_x / (double)vi_w);
+   double fx1 = dclamp01((double)(vp_x + vp_w) / (double)vi_w);
+   double fy0 = dclamp01((double)vp_y / (double)vi_h);
+   double fy1 = dclamp01((double)(vp_y + vp_h) / (double)vi_h);
    if (fx1 <= fx0 || fy1 <= fy0)
    {
       /* Viewport entirely outside the VI: nothing sensible to isolate. */
-      out_src[0]=in_src[0]; out_src[1]=in_src[1]; out_src[2]=in_src[2]; out_src[3]=in_src[3];
-      out_dst[0]=in_dst[0]; out_dst[1]=in_dst[1]; out_dst[2]=in_dst[2]; out_dst[3]=in_dst[3];
+      out_src[0] = in_src[0];
+      out_src[1] = in_src[1];
+      out_src[2] = in_src[2];
+      out_src[3] = in_src[3];
+      out_dst[0] = in_dst[0];
+      out_dst[1] = in_dst[1];
+      out_dst[2] = in_dst[2];
+      out_dst[3] = in_dst[3];
       return;
    }
 
