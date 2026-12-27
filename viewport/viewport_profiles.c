@@ -34,12 +34,22 @@ void vp_profiles_init(void)
     * Example (do not enable without verification):
     *
     * static const vp_profile_t example = {
-    *    .crc1 = 0x12345678, .crc2 = 0x9ABCDEF0, .md5 = "", .cartridge_id = 0,
+    *    .crc1 = 0x12345678, .crc2 = 0x9ABCDEF0,
+    *    .md5 = "exact-full-rom-md5",   (strongly preferred)
+    *    .cartridge_id = 0,
     *    .layout = VP_LAYOUT_HORIZONTAL_2P, .viewport_count = 2,
     *    .viewports = { {0,0,320,239}, {0,240,320,239} },
     *    .player_to_viewport = {0, 1, VP_PLAYER_UNKNOWN, VP_PLAYER_UNKNOWN},
-    *    .verified = true, .force_layout = false,
-    *    .note = "Two stacked viewports, P1 top / P2 bottom."
+    *    .force_layout = false,
+    *    .status = VP_PROFILE_VERIFIED, (only VERIFIED isolates)
+    *    .profile_version = 1,
+    *    .player_count = 2, .mode = 1,
+    *    .coord_space = VP_COORD_VI_PIXELS,
+    *    .hud_behavior = VP_HUD_PER_PLAYER,
+    *    .aspect_behavior = VP_ASPECT_NATIVE,
+    *    .dynamic_rules = 0,
+    *    .version_match = 1, .version = 0,  (pin the revision)
+    *    .note = "Validated <date> on <hardware>; evidence: <runbook ref>."
     * };
     * vp_profiles_register(&example);
     */
@@ -80,6 +90,24 @@ void vp_profiles_register(const vp_profile_t *profile)
 static bool profile_matches(const vp_profile_t *p, const vp_game_info_t *info)
 {
    if (p == NULL || info == NULL)
+      return false;
+
+   /* Modified / homebrew ROMs: a CRC-only (or cartridge-only) match does NOT
+    * prove that a hack/modified ROM behaves like the original - the header
+    * CRC can match while the content differs. Only an exact full-ROM MD5
+    * match is accepted for such ROMs. */
+   if ((info->flags & (VP_GAME_FLAG_MODIFIED | VP_GAME_FLAG_HOMEBREW)) != 0)
+   {
+      if (p->md5[0] == '\0' || info->md5[0] == '\0' ||
+          strcmp(p->md5, info->md5) != 0)
+         return false;
+   }
+
+   /* Revision / region pins: when the profile pins a version or country, the
+    * game must match exactly (a different revision may behave differently). */
+   if (p->version_match != 0 && p->version != info->version)
+      return false;
+   if (p->country_match != 0 && p->country != info->country_code)
       return false;
 
    /* MD5 is the most specific key when present. */

@@ -12,6 +12,7 @@
 #include <string.h>
 #include "../viewport.h"
 #include "../netplay_viewport.h"
+#include "../viewport_identity.h"
 
 static int g_run = 0, g_failed = 0;
 static const char *g_test = "";
@@ -52,7 +53,13 @@ static vp_profile_t verified_profile(void)
       p.player_to_viewport[i] = VP_PLAYER_UNKNOWN;
    p.player_to_viewport[0] = 0; /* P1 -> top */
    p.player_to_viewport[1] = 1; /* P2 -> bottom */
-   p.verified = true;
+   p.status = (uint8_t)VP_PROFILE_VERIFIED;
+   p.profile_version = 1;
+   p.player_count = 2;
+   p.mode = 1;
+   p.coord_space = VP_COORD_VI_PIXELS;
+   p.hud_behavior = VP_HUD_PER_PLAYER;
+   p.aspect_behavior = VP_ASPECT_NATIVE;
    p.force_layout = false;
    return p;
 }
@@ -115,11 +122,11 @@ static void test_gate_unverified_profile(void)
 {
    vp_detection_result_t d = confirmed_2p(NULL);
    vp_profile_t p = verified_profile();
-   p.verified = false; /* theoretical profile must never enable rendering */
+   p.status = (uint8_t)VP_PROFILE_CANDIDATE; /* correlated but unvalidated => never isolates */
    npv_config_t c = optin_on();
    npv_target_t t;
    npv_evaluate(&d, 1, 0, &c, &p, &t);
-   CHECK(!t.use_viewport, "unverified profile => fullscreen");
+   CHECK(!t.use_viewport, "unverified (CANDIDATE) profile => fullscreen");
    CHECK(t.reason && !strcmp(t.reason, NPV_REASON_GATE_NO_PROFILE), "reason: verified-profile gate");
 }
 
@@ -241,6 +248,113 @@ static void test_null_detection_is_safe(void)
    g_run++; /* reached here without crashing */
 }
 
+/* --- profile status hierarchy (only VERIFIED may isolate) ---------------- */
+
+static void test_gate_status_hierarchy(void)
+{
+   static const uint8_t statuses[] = {
+      (uint8_t)VP_PROFILE_DETECTED,
+      (uint8_t)VP_PROFILE_CANDIDATE,
+      (uint8_t)VP_PROFILE_UNSUPPORTED,
+      (uint8_t)VP_PROFILE_INVALIDATED
+   };
+   vp_detection_result_t d = confirmed_2p(NULL);
+   npv_config_t c = optin_on();
+   npv_target_t t;
+   for (unsigned i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i)
+   {
+      vp_profile_t p = verified_profile();
+      p.status = statuses[i];
+      npv_evaluate(&d, 1, 0, &c, &p, &t);
+      CHECK(!t.use_viewport, "non-VERIFIED status => fullscreen");
+      CHECK(t.reason && !strcmp(t.reason, NPV_REASON_GATE_NO_PROFILE),
+            "reason: verified-profile gate");
+      CHECK(t.view_index == -1, "no view index without isolation");
+   }
+   /* zero-initialized profile (status 0 == DETECTED) never enables */
+   vp_profile_t pzero;
+   memset(&pzero, 0, sizeof(pzero));
+   pzero.crc1 = 0x11111111u;
+   pzero.crc2 = 0x22222222u;
+   npv_evaluate(&d, 1, 0, &c, &pzero, &t);
+   CHECK(!t.use_viewport, "zero-init profile => fullscreen");
+}
+
+/* --- explicit view identity in the target --------------------------------- */
+
+static void test_view_index_propagation(void)
+{
+   vp_detection_result_t d = confirmed_2p(NULL);
+   vp_profile_t p = verified_profile();
+   npv_config_t c = optin_on();
+   npv_target_t t;
+
+   npv_evaluate(&d, 1, 0, &c, &p, &t);
+   CHECK(t.use_viewport && t.view_index == 0, "slot 0 -> view 0");
+   CHECK(t.player_slot == 0, "slot echoed");
+
+   npv_evaluate(&d, 1, 1, &c, &p, &t);
+   CHECK(t.use_viewport && t.view_index == 1, "slot 1 -> view 1 (different view)");
+
+   npv_evaluate(&d, 1, 2, &c, &p, &t); /* unmapped slot */
+   CHECK(!t.use_viewport && t.view_index == -1, "unmapped slot => no view");
+
+   npv_evaluate(&d, 0, 0, &c, &p, &t); /* no session */
+   CHECK(!t.use_viewport && t.view_index == -1, "no session => no view");
+}
+
+/* --- G7: runtime identity evidence vs verified profile --------------------- */
+
+static void test_identity_conflict_gate(void)
+{
+   vp_identity_reset();
+   vp_detection_result_t d = confirmed_2p(NULL);
+   vp_profile_t p = verified_profile(); /* slot0 -> TOP(0), slot1 -> BOTTOM(1) */
+   npv_config_t c = optin_on();
+   vp_rect_t rects[2] = { d.viewports[0], d.viewports[1] }; /* TOP, BOTTOM */
+   npv_target_t t;
+
+   /* (a) behavioural evidence maps slot 0 to BOTTOM, contradicting the
+    * verified profile (slot0 -> TOP): runtime evidence must win =>
+    * full screen with the identity-conflict reason. */
+   for (int k = 0; k < VP_IDENTITY_CONFIRM; ++k)
+   {
+      vp_identity_input_changed(0, 0x7000u + (uint32_t)k);
+      uint32_t h[2] = { 0u, 0x88000000u + (uint32_t)k }; /* BOTTOM camera */
+      vp_identity_observe_views(rects, h, 2);
+   }
+   vp_identity_mapping_t idm;
+   CHECK(vp_identity_get_mapping(0, &idm) && idm.has_candidate,
+         "conflicting candidate built");
+   CHECK(idm.view_index == 1, "candidate points at BOTTOM");
+
+   npv_evaluate(&d, 1, 0, &c, &p, &t);
+   CHECK(!t.use_viewport, "identity conflict => fullscreen (never contested)");
+   CHECK(t.reason && !strcmp(t.reason, NPV_REASON_GATE_IDENTITY_CONFLICT),
+         "reason: runtime identity conflict");
+
+   /* slot 1 is unaffected: no candidate exists for it */
+   npv_evaluate(&d, 1, 1, &c, &p, &t);
+   CHECK(t.use_viewport && t.view_index == 1,
+         "slot 1 unaffected by slot 0's conflict");
+
+   /* (b) evidence SUPPORTING the profile mapping => isolation proceeds */
+   vp_identity_reset();
+   for (int k = 0; k < VP_IDENTITY_CONFIRM; ++k)
+   {
+      vp_identity_input_changed(0, 0x9000u + (uint32_t)k);
+      uint32_t h[2] = { 0x99000000u + (uint32_t)k, 0u }; /* TOP camera */
+      vp_identity_observe_views(rects, h, 2);
+   }
+   npv_evaluate(&d, 1, 0, &c, &p, &t);
+   CHECK(t.use_viewport && t.view_index == 0,
+         "supporting evidence => isolation proceeds on the verified view");
+   CHECK(t.reason && !strcmp(t.reason, NPV_REASON_VIEWPORT_ACTIVE),
+         "reason: active");
+
+   vp_identity_reset(); /* cleanup: later tests must see clean evidence state */
+}
+
 int main(void)
 {
    printf("=== netplay viewport decision unit tests ===\n");
@@ -258,6 +372,9 @@ int main(void)
    RUN(test_all_gates_pass);
    RUN(test_geometry_fallback_to_profile);
    RUN(test_null_detection_is_safe);
+   RUN(test_gate_status_hierarchy);
+   RUN(test_view_index_propagation);
+   RUN(test_identity_conflict_gate); /* touches global identity state: last */
    printf("\n=== %d checks, %d failed ===\n", g_run, g_failed);
    printf(g_failed ? "TESTS FAILED\n" : "ALL TESTS PASSED\n");
    return g_failed ? 1 : 0;

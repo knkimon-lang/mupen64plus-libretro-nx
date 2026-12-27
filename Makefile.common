@@ -110,6 +110,7 @@ SOURCES_C += \
 	$(VIEWPORT_DIR)/viewport_detect.c \
 	$(VIEWPORT_DIR)/viewport_api.c \
 	$(VIEWPORT_DIR)/netplay_viewport.c \
+	$(VIEWPORT_DIR)/viewport_identity.c \
 	$(VIEWPORT_DIR)/viewport_isolation.c
 
 # Local netplay subsystem (pure logic + BSD-socket transport; the Windows

@@ -590,7 +590,7 @@ static void test_profile_mapping_override(void)
       prof.player_to_viewport[i] = VP_PLAYER_UNKNOWN;
    prof.player_to_viewport[0] = 1; /* P1 -> viewport index 1 */
    prof.player_to_viewport[1] = 0; /* P2 -> viewport index 0 */
-   prof.verified = true;
+   prof.status = VP_PROFILE_VERIFIED;
    prof.force_layout = false;
    vp_profile_register(&prof);
 
@@ -617,6 +617,123 @@ static void test_profile_mapping_override(void)
    /* Verified profile mapping overrides the spatial default. */
    CHECK_EQ_INT(r.player_to_viewport[0], 1, "profile maps P1 -> vp1");
    CHECK_EQ_INT(r.player_to_viewport[1], 0, "profile maps P2 -> vp0");
+}
+
+/* --- profile validation system (status / revision pins / MD5-only rule) --- */
+
+static void test_profile_status_helper(void)
+{
+   CHECK(!vp_profile_is_verified(NULL), "NULL => not verified");
+   vp_profile_t p;
+   memset(&p, 0, sizeof(p));
+   CHECK(!vp_profile_is_verified(&p), "zero-init (DETECTED) => not verified");
+   p.status = (uint8_t)VP_PROFILE_CANDIDATE;
+   CHECK(!vp_profile_is_verified(&p), "CANDIDATE => not verified");
+   p.status = (uint8_t)VP_PROFILE_VERIFIED;
+   CHECK(vp_profile_is_verified(&p), "VERIFIED => verified");
+   p.status = (uint8_t)VP_PROFILE_UNSUPPORTED;
+   CHECK(!vp_profile_is_verified(&p), "UNSUPPORTED => not verified");
+   p.status = (uint8_t)VP_PROFILE_INVALIDATED;
+   CHECK(!vp_profile_is_verified(&p), "INVALIDATED => not verified");
+}
+
+static void test_profile_revision_and_country_pin(void)
+{
+   vp_reset();
+   vp_profile_t prof;
+   memset(&prof, 0, sizeof(prof));
+   prof.crc1 = 0xAAAA0001u;
+   prof.crc2 = 0xBBBB0002u;
+   prof.layout = VP_LAYOUT_HORIZONTAL_2P;
+   prof.viewport_count = 2;
+   for (int i = 0; i < 4; ++i)
+      prof.player_to_viewport[i] = VP_PLAYER_UNKNOWN;
+   prof.player_to_viewport[0] = 0;
+   prof.status = (uint8_t)VP_PROFILE_VERIFIED;
+   prof.profile_version = 1;
+   prof.version_match = 1;
+   prof.version = 2;      /* requires exactly revision 2 */
+   prof.country_match = 1;
+   prof.country = 0x45;   /* requires country code 0x45 */
+   vp_profile_register(&prof);
+
+   vp_game_info_t info;
+   memset(&info, 0, sizeof(info));
+   info.crc1 = 0xAAAA0001u;
+   info.crc2 = 0xBBBB0002u;
+   info.db_match = 1;
+   info.flags = 0;
+   info.version = 1;
+   info.country_code = 0x45;
+   CHECK(vp_profile_find(&info) == NULL, "wrong revision => no match");
+
+   info.version = 2;
+   CHECK(vp_profile_find(&info) != NULL, "exact revision => match");
+
+   info.country_code = 0x44;
+   CHECK(vp_profile_find(&info) == NULL, "wrong country => no match");
+
+   info.country_code = 0x45;
+   CHECK(vp_profile_find(&info) != NULL, "exact revision+country => match");
+}
+
+static void test_profile_modified_rom_md5_only(void)
+{
+   vp_reset();
+   /* CRC-only profile (retail identification) */
+   vp_profile_t crc_prof;
+   memset(&crc_prof, 0, sizeof(crc_prof));
+   crc_prof.crc1 = 0xCCCC0001u;
+   crc_prof.crc2 = 0xDDDD0002u;
+   crc_prof.layout = VP_LAYOUT_VERTICAL_2P;
+   crc_prof.viewport_count = 2;
+   for (int i = 0; i < 4; ++i)
+      crc_prof.player_to_viewport[i] = VP_PLAYER_UNKNOWN;
+   crc_prof.player_to_viewport[0] = 0;
+   crc_prof.status = (uint8_t)VP_PROFILE_VERIFIED;
+   vp_profile_register(&crc_prof);
+
+   /* MD5-pinned profile for the same game */
+   vp_profile_t md5_prof;
+   memset(&md5_prof, 0, sizeof(md5_prof));
+   snprintf(md5_prof.md5, sizeof(md5_prof.md5), "%s",
+            "abcd1234abcd1234abcd1234abcd");
+   md5_prof.layout = VP_LAYOUT_VERTICAL_2P;
+   md5_prof.viewport_count = 2;
+   for (int i = 0; i < 4; ++i)
+      md5_prof.player_to_viewport[i] = VP_PLAYER_UNKNOWN;
+   md5_prof.status = (uint8_t)VP_PROFILE_VERIFIED;
+   vp_profile_register(&md5_prof);
+
+   vp_game_info_t info;
+   memset(&info, 0, sizeof(info));
+   info.crc1 = 0xCCCC0001u;
+   info.crc2 = 0xDDDD0002u;
+   info.db_match = 2;
+   info.flags = 0;
+   snprintf(info.md5, sizeof(info.md5), "%s", "ffff0000ffff0000ffff0000ffff0000");
+
+   /* Retail ROM: the CRC-only profile matches. */
+   const vp_profile_t *f1 = vp_profile_find(&info);
+   CHECK(f1 != NULL && f1->md5[0] == '\0', "retail ROM: CRC profile matches");
+
+   /* MODIFIED ROM (header CRC matches, content differs): CRC-only must be
+    * rejected; with a non-matching MD5 nothing matches. */
+   info.flags = VP_GAME_FLAG_MODIFIED;
+   CHECK(vp_profile_find(&info) == NULL,
+         "modified ROM: CRC-only profile rejected, MD5 mismatch => none");
+
+   /* MODIFIED ROM whose full MD5 exactly matches the pinned profile: only
+    * then is the profile accepted. */
+   snprintf(info.md5, sizeof(info.md5), "%s", "abcd1234abcd1234abcd1234abcd");
+   const vp_profile_t *f3 = vp_profile_find(&info);
+   CHECK(f3 != NULL && f3->md5[0] != '\0',
+         "modified ROM with exact MD5 => MD5-pinned profile matches");
+
+   /* HOMEBREW flag obeys the same rule. */
+   info.flags = VP_GAME_FLAG_HOMEBREW;
+   snprintf(info.md5, sizeof(info.md5), "%s", "ffff0000ffff0000ffff0000ffff0000");
+   CHECK(vp_profile_find(&info) == NULL, "homebrew ROM: CRC-only rejected");
 }
 
 /* ------------------------------------------------------------------ */
@@ -648,6 +765,9 @@ int main(void)
    RUN_TEST(test_repeated_detection_stability);
    RUN_TEST(test_disabled_detection);
    RUN_TEST(test_profile_mapping_override);
+   RUN_TEST(test_profile_status_helper);
+   RUN_TEST(test_profile_revision_and_country_pin);
+   RUN_TEST(test_profile_modified_rom_md5_only);
 
    printf("\n=== %d checks run, %d failed ===\n", g_tests_run, g_tests_failed);
    if (g_tests_failed == 0)

@@ -63,6 +63,11 @@ typedef struct {
 typedef struct {
    bool       use_viewport;   /* false => keep ORIGINAL full-screen rendering */
    int        player_slot;    /* netplay slot 0-3 when use_viewport, else -1 */
+   int        view_index;     /* selected view identity: index into the
+                               * detection result's viewports[] (0-based);
+                               * -1 when no viewport is targeted. Lets the
+                               * renderer/bridge know EXACTLY which detected
+                               * view was selected (never positional guessing). */
    vp_rect_t  rect;           /* target viewport in VI output pixels */
    const char *reason;        /* stable string: gate outcome (for logging) */
 } npv_target_t;
@@ -86,6 +91,7 @@ void npv_evaluate(const vp_detection_result_t *det,
 #define NPV_REASON_GATE_NOT_SPLIT       "gate:layout-not-split-screen"
 #define NPV_REASON_GATE_LAYOUT_MISMATCH "gate:profile-layout-mismatch"
 #define NPV_REASON_GATE_NO_MAPPING      "gate:no-verified-mapping-for-slot"
+#define NPV_REASON_GATE_IDENTITY_CONFLICT "gate:runtime-identity-conflict"
 #define NPV_REASON_VIEWPORT_ACTIVE      "viewport-target-active"
 
 #ifdef __cplusplus

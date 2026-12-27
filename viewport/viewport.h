@@ -248,6 +248,63 @@ void vp_get_output_size(uint32_t *width, uint32_t *height);
 /* ------------------------------------------------------------------ */
 
 /*
+ * Profile validation status (the lifecycle of knowledge about a game):
+ *
+ *   DETECTED     - runtime detection suggests this layout for this game; no
+ *                  human evidence. Never enables isolation.
+ *   CANDIDATE    - a mapping was correlated by runtime behavioural evidence
+ *                  (viewport_identity) or documented externally, but NOT yet
+ *                  validated on real hardware/emulation. Never enables
+ *                  isolation.
+ *   VERIFIED     - empirically verified per the rules below; the ONLY status
+ *                  that may enable per-player isolation (and only together
+ *                  with every other decision gate).
+ *   UNSUPPORTED  - explicitly determined unable to isolate safely; permanent
+ *                  full-screen for this game.
+ *   INVALIDATED  - previously VERIFIED but the evidence is now stale or
+ *                  contradicted (layout changed, revision differs); must be
+ *                  re-validated. Never enables isolation.
+ *
+ * A VERIFIED profile MUST carry, at minimum: exact ROM identity (MD5 strongly
+ * preferred; CRC+revision acceptable for retail revisions), game mode, player
+ * count, verified view count, player-slot->view mapping, coordinate-space
+ * description, HUD behavior, aspect-ratio behavior, dynamic layout rules,
+ * evidence/validation notes (note[]) and a profile_version. A CRC-only match
+ * is NOT sufficient for a modified/hacked ROM or an unrecorded revision:
+ * profiles never match MODIFIED/HOMEBREW games except by exact full-ROM MD5
+ * (enforced in vp_profiles_find). No profile becomes VERIFIED merely because
+ * unit tests pass - validation is a real-hardware/real-game act recorded in
+ * viewport/COMPATIBILITY.md.
+ */
+typedef enum {
+   VP_PROFILE_DETECTED = 0, /* zero-init default: detection-grade, unverified */
+   VP_PROFILE_CANDIDATE,
+   VP_PROFILE_VERIFIED,
+   VP_PROFILE_UNSUPPORTED,
+   VP_PROFILE_INVALIDATED
+} vp_profile_status_t;
+
+/* Coordinate-space descriptions for vp_profile_t::coord_space. */
+#define VP_COORD_VI_PIXELS      0  /* viewports[] in VI output pixels (default) */
+#define VP_COORD_NATIVE_RDP     1  /* reserved: native RDP units */
+
+/* HUD behavior codes for vp_profile_t::hud_behavior. */
+#define VP_HUD_UNKNOWN          0
+#define VP_HUD_PER_PLAYER       1  /* HUD drawn inside each player viewport */
+#define VP_HUD_SHARED_OVERLAY   2  /* HUD drawn over the whole screen */
+#define VP_HUD_NONE             3
+
+/* Aspect behavior codes for vp_profile_t::aspect_behavior. */
+#define VP_ASPECT_UNKNOWN       0
+#define VP_ASPECT_NATIVE        1  /* viewport aspect == output aspect */
+#define VP_ASPECT_LETTERBOXED   2  /* viewport contains black bars */
+
+/* Dynamic layout rule bits for vp_profile_t::dynamic_rules. */
+#define VP_DYN_PLAYER_COUNT     (1u << 0) /* layout depends on player count */
+#define VP_DYN_INGAME_CHANGES   (1u << 1) /* layout changes during gameplay */
+#define VP_DYN_REORDER_POSSIBLE (1u << 2) /* viewports may exchange positions */
+
+/*
  * A profile encodes verified (or explicitly theoretical) knowledge about a
  * specific game's split-screen layout. Automatic runtime detection remains the
  * default; profiles only add confidence, provide a reliable player->viewport
@@ -259,17 +316,36 @@ typedef struct {
    char      md5[33];               /* Exact MD5 match; "" acts as a wildcard. */
    uint16_t  cartridge_id;          /* Exact cartridge-id match; 0 = wildcard. */
    vp_layout_t layout;              /* Expected layout. */
-   uint8_t   viewport_count;        /* Expected number of viewports. */
+   uint8_t   viewport_count;        /* Expected (verified) view count. */
    vp_rect_t viewports[VP_MAX_VIEWPORTS]; /* Expected rects (output pixels, 0 = unspecified). */
    /* Reliable player->viewport mapping. Index = player (0-3), value = viewport
     * index (0 .. viewport_count-1). Use VP_PLAYER_UNKNOWN for players that are
     * not mapped. NOTE: 0 is a valid viewport index, so initialize unmapped
     * entries to VP_PLAYER_UNKNOWN explicitly (do not rely on zero-init). */
    uint8_t   player_to_viewport[4];
-   bool      verified;              /* true = empirically verified, false = theoretical. */
    bool      force_layout;          /* Explicit compatibility override of runtime detection. */
-   char      note[96];              /* Free-form documentation. */
+   char      note[96];              /* Evidence / validation notes. */
+
+   /* --- validation-system fields (see status enum above) --- */
+   uint8_t   status;                /* vp_profile_status_t; 0 = DETECTED. */
+   uint16_t  profile_version;       /* bump on every profile revision. */
+   uint8_t   player_count;          /* expected player count; 0 = any. */
+   uint8_t   mode;                  /* 0 = any, 1 = 2-player, 2 = 4-player, 3 = other. */
+   uint8_t   coord_space;           /* VP_COORD_* (space of viewports[]). */
+   uint8_t   hud_behavior;          /* VP_HUD_* (how HUD is handled). */
+   uint8_t   aspect_behavior;       /* VP_ASPECT_* (expected viewport aspect). */
+   uint8_t   dynamic_rules;         /* VP_DYN_* bitmask. */
+   uint8_t   version_match;         /* non-zero: require game version == version. */
+   uint8_t   version;               /* expected ROM header version. */
+   uint8_t   country_match;         /* non-zero: require game country == country. */
+   uint8_t   country;               /* expected country/region code. */
 } vp_profile_t;
+
+/* True only for status == VP_PROFILE_VERIFIED (the sole isolatable status). */
+static inline bool vp_profile_is_verified(const vp_profile_t *p)
+{
+   return p != NULL && p->status == (uint8_t)VP_PROFILE_VERIFIED;
+}
 
 /* Register a profile at runtime (e.g. from a user compatibility file). */
 void vp_profile_register(const vp_profile_t *profile);

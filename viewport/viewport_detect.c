@@ -628,7 +628,7 @@ void vp_detect_map_players(vp_layout_t layout, vp_rect_t *rects,
 
    /* A verified profile mapping takes precedence where it provides data.
     * For profile-forced layouts the mapping is authoritative and used as-is. */
-   if (profile != NULL && profile->verified)
+   if (vp_profile_is_verified(profile))
    {
       for (int i = 0; i < 4; ++i)
       {
@@ -798,7 +798,7 @@ void vp_process_frame(const vp_frame_input_t *in)
    const vp_profile_t *profile = s->profile;
    bool profile_match = (profile != NULL);
    bool profile_forced = false;
-   if (profile_match && profile->force_layout && profile->verified)
+   if (profile_match && profile->force_layout && vp_profile_is_verified(profile))
    {
       final_layout = profile->layout;
       count = profile->viewport_count;
@@ -818,7 +818,7 @@ void vp_process_frame(const vp_frame_input_t *in)
 
    float confidence = vp_detect_confidence(evidence, stable, final_layout,
                                            profile_match,
-                                           profile_match ? profile->verified : false);
+                                           vp_profile_is_verified(profile));
    vp_status_t status;
    bool isolation_safe;
    vp_detect_finalize(final_layout, (uint8_t)count, confidence, stable,

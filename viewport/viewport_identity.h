@@ -71,7 +71,10 @@ typedef struct {
    bool     has_candidate;  /* a stable candidate mapping exists for the slot */
    int      player_slot;    /* 0-3 */
    uint8_t  view_index;     /* index into the most recent observed view set */
-   uint8_t  confidence;     /* 0..100 (support * 20, saturated) */
+   vp_rect_t rect;          /* the candidate view's latest rect (VI pixels),
+                             * for consumers that must compare geometry rather
+                             * than index spaces */
+   uint8_t  confidence;     /* 0..100 (support-driven, saturated) */
    uint8_t  events;         /* supporting unambiguous events (saturated) */
    bool     verified;       /* ALWAYS false from correlation; VERIFIED is a
                              * profile-system status granted only after

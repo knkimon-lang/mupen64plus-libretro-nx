@@ -17,7 +17,8 @@ SRC := \
 	$(VP_DIR)/viewport_detect.c \
 	$(VP_DIR)/viewport_api.c \
 	$(VP_DIR)/netplay_viewport.c \
-	$(VP_DIR)/viewport_isolation.c
+	$(VP_DIR)/viewport_isolation.c \
+	$(VP_DIR)/viewport_identity.c
 
 TESTS := test_viewport test_netplay_viewport test_viewport_isolation \
 	 test_viewport_identity

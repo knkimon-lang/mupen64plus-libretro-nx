@@ -320,6 +320,7 @@ bool vp_identity_get_mapping(int slot, vp_identity_mapping_t *out)
 
    out->has_candidate = true;
    out->view_index = tv->obs_index;
+   out->rect = tv->rect; /* latest tracked geometry (VI pixels) */
    out->events = (uint8_t)best_sup; /* clean attribution events (<=250) */
    uint32_t conf = 60u + (best_sup - (uint32_t)VP_IDENTITY_CONFIRM) * 8u;
    out->confidence = (uint8_t)(conf > 100u ? 100u : conf);
