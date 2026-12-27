@@ -52,7 +52,7 @@ frame-indexed controller-input packets (and keepalives) travel the network.
 
 | File | Change |
 |------|--------|
-| `custom/.../emulate_game_controller_via_libretro.c` | `inputGetKeys_default` split into a netplay-aware wrapper + `inputGetKeys_local` (original frontend path); added `mupen_input_capture_raw()`. Netplay inactive ⇒ zero behavior change. |
+| `custom/.../emulate_game_controller_via_libretro.c` | `inputGetKeys_default` split into a netplay-aware wrapper + `inputGetKeys_local` (original frontend path); added `mupen_input_capture_raw()` (raw local capture for the v2 `capture_fn`) and `mupen_netplay_is_remote_port()`-gated **cross-device rumble suppression** in the RD_WRITEPAK/PAK_IO_RUMBLE path. Netplay inactive ⇒ zero behavior change. |
 | `libretro/libretro.c` | `npgl_on_rom_loaded()` after ROM identification; `npgl_begin_frame()/npgl_end_frame()` around the emulation step in `retro_run`; `npgl_on_reset()`; `npgl_shutdown()` on unload/deinit; `netplay-mode` option handling; savestate warn/block during sessions. |
 | `libretro/libretro_core_options.h` | new `netplay` category + `netplay-mode` (disabled/host/client, default disabled). |
 | `Makefile.common` | netplay sources + glue + include path (also feeds `libretro/jni/Android.mk`, so Android builds include it automatically). |
@@ -90,8 +90,11 @@ inspected in full. Findings:
    `randomize_interrupt = 0` determinism requirement (already hardcoded in
    `main.c`).
 
-The new protocol is version 1 (`NP_PROTOCOL_VERSION`), explicitly
-incompatible with the historical one by design.
+The new protocol is version **2** (`NP_PROTOCOL_VERSION`), explicitly
+incompatible with the historical one by design. (v2 adds the `DEGRADE`
+notice, per-slot connection generations, the WELCOME peer roster, wrap-safe
+frame comparisons and the split of the *local input port* from the *netplay
+slot*; see §1 and §3.)
 
 ---
 
@@ -125,11 +128,29 @@ The implemented model (explicitly permitted by the task):
   (no edge injection). Remote states are injected into the **real N64
   controller input path** (`inputGetKeys_default`), so the game reads them
   as ordinary controllers.
-* **Missing input**: bounded wait (`wait_budget_us`, default 8 ms) with
-  non-blocking polls only; then **NEUTRAL** (all-zero BUTTONS) fallback with
-  a counted, logged degradation. Late packets are validated against a frame
-  window and buffered by frame index — **a late packet is never applied to a
-  different frame**.
+* **Missing input (v2 pacing + symmetric degradation)**: to execute frame T a
+  device resolves every slot in this order — (a) a neutralization **directive**
+  wins; (b) a buffered `INPUT(slot,T)` is served; (c) otherwise a **bounded
+  wait**: if the peer has not *produced* the tag yet (it is behind/slow) the
+  wait is *productive* and may last up to `max_stall_us` (default **100 ms**,
+  `max_stall_ms` in `netplay.conf`) — this is the **frame pacing that lets a
+  60 FPS host run beside a 30 FPS client**; if the peer *has* produced it (the
+  packet was lost) only a short `NP_LOST_GRACE_US` (8 ms) applies; (d) on
+  timeout the slot is served **NEUTRAL** (all-zero BUTTONS) **and a `DEGRADE`
+  notice is emitted** so *every* device applies the *identical* neutralization
+  (deterministic, symmetric degradation), counted in `degraded_frames`.
+* **DEGRADE protects the target**: a device told "your slot was neutralized at
+  frame T" neutralizes its **own** port at T too, so its emulation history
+  matches the others. A `DEGRADE` arriving for an *already-executed* frame
+  where real input was served means the histories diverged: the session then
+  enters `NP_STATE_DESYNCED` and **stops serving inputs — explicit, never
+  silent**. Host loss escalates to `DESYNCHED` after `host_lost_desync_us`
+  (default 5 s).
+* **Frame-counter wraparound safety**: the global netplay frame is a u32 that
+  may wrap; **every** frame comparison uses the sequence-safe `NP_FRAME_LT/LE/
+  GT/GE/DIFF` macros (int32-difference pattern), so rings, windows and
+  staleness checks stay correct across the 2^32 boundary (tested from
+  `start_frame=0xFFFFFF00`).
 * **Symmetric startup/late-join windows**: frames where an input provably
   cannot exist yet (before the peer's first tag, or within D frames of a
   late join) are neutralized identically on all devices — deterministic.
@@ -140,15 +161,21 @@ The implemented model (explicitly permitted by the task):
 Honest limitations of this model (reported, not hidden):
 
 * Input latency ≈ D frames (~50 ms at D=3) — inherent to delay-based sync.
-* Packet loss beyond the wait budget produces visible NEUTRAL frames
-  (counted in `degraded_frames`, logged). v1 has no retransmission/NACK;
-  host `SYNC` carries per-slot connectivity + last input frame for lag
-  visibility. Recovery on loss is graceful (neutral), never silent
-  misapplication.
-* True emulation divergence (desync) detection is not implemented in v1
-  (it would require periodic state hashing). Mitigations: strict
-  compatibility verification (§4), `randomize_interrupt=0`, identical ROMs.
-  Divergence, if it occurs, requires rejoining.
+* Loss resilience is **one repeated tag** per flush (the previous tag is
+  re-sent once) plus the host's productive wait. Isolated/consecutive loss
+  within that cover is absorbed symmetrically (verified by
+  `test_netplay_advanced`: 60v30 pacing, stall+recovery, consecutive loss,
+  reordering). Loss *beyond* the cover degrades to NEUTRAL with a `DEGRADE`
+  notice so all devices stay identical — graceful, never silent
+  misapplication. There is still no NACK/retransmission queue.
+* A `DEGRADE` for an already-executed frame (true divergence) puts the session
+  in `DESYNCHED` and **stops** serving — the user must reload content on all
+  devices. This is deliberate: a silent wrong-state is worse than an explicit
+  stop.
+* True emulation divergence (desync) *detection* beyond DEGRADE/host-loss is
+  not implemented (it would require periodic state hashing). Mitigations:
+  strict compatibility verification (§4), `randomize_interrupt=0`, identical
+  ROMs, per-slot connection **generations** (stale/replayed packets dropped).
 
 ---
 
@@ -194,11 +221,23 @@ off size field
 14+N 2    crc16 (CCITT-FALSE over header+payload)
 ```
 
-Types: `HELLO`(md5+build+name) → `WELCOME`(slot, delay, identity echo) /
-`REJECT`(reason); `START`(offset); `INPUT`(u32 BUTTONS, tagged frame);
-`PING`/`PONG`(RTT); `SYNC`(host frame + per-slot connectivity/last input);
-`DISCONNECT`(reason); `ANNOUNCE`(discovery). Keepalives: client PINGs the
+Types (protocol **v2**, `NP_PROTOCOL_VERSION 2`): `HELLO`(md5+build+name) →
+`WELCOME`(slot, delay, **per-slot generation**, identity echo, **connected
+roster + generations[4]** so a joiner never waits for the first SYNC) /
+`REJECT`(reason); `START`(offset); `INPUT`(u32 BUTTONS + **generation**,
+tagged frame, RELAYED flag for host relays); `PING`/`PONG`(RTT);
+`SYNC`(host frame + 4×`np_sync_slot_t{connected,generation,last_input_frame,
+peer_current_frame}` for peer-progress/lag visibility); `DISCONNECT`
+(reason + **generation**); `ANNOUNCE`(discovery); **`DEGRADE`(slot, frame,
+generation)** — the v2 neutralization notice. Keepalives: client PINGs the
 host every 1 s; host SYNCs every 500 ms; 10 s peer/host timeouts.
+
+**Generations (v2)**: each slot connection carries a u8 generation that bumps
+whenever the slot is reassigned (a player leaves and a new one reuses it).
+`INPUT`/`DISCONNECT`/`DEGRADE` are validated against the current generation,
+so **stale packets from an old connection are dropped** and a stale
+DISCONNECT can never kick the new occupant (verified by
+`test_slot_reuse_and_stale_packets`).
 
 ---
 
@@ -227,6 +266,14 @@ player_name=Phone B
 discovery=on          # on|off  (auto-join via multicast when join_ip empty)
 delay_frames=3        # 2..10
 grace_ms=3000         # host join window before START
+# v2: which FRONTEND controller port is captured for OUR input (0-3, default
+# 0 = the Android touchscreen). This is independent of the netplay slot the
+# host assigns us - the captured input is transmitted under our slot.
+local_port=0
+# v2: bounded productive wait (ms) for a slow peer's input before degrading it
+# to NEUTRAL (0 = session default 100 ms). Paces a 60 FPS host to a 30 FPS
+# client; raise on very laggy links, lower for tighter latency.
+max_stall_ms=100
 # Experimental per-player viewport targeting (see viewport/COMPATIBILITY.md;
 # requires a VERIFIED profile - leave off unless documented):
 viewport_render=off
@@ -257,9 +304,15 @@ viewport_render=off
    the slot disconnected and continues with that player neutral.
 
 ### Validation status (honest)
-* Protocol/session/sync logic: **259 automated checks** pass in CI
-  (3 suites incl. multi-device loopback integration with deterministic
-  loss/reorder injection).
+* Protocol/session/sync logic: **419 automated checks** pass in CI across
+  **4 suites** — `test_netplay_proto` (178, wire round-trips incl. DEGRADE +
+  roster), `test_netplay_session` (70, state machine), `test_netplay_loopback`
+  (25, multi-device integration), and `test_netplay_advanced` (146: 60-vs-30
+  pacing, stall+recovery, consecutive loss, reordering, slot reuse + stale
+  packet rejection, local-input-port→slot mapping, 4 slots + analog/button
+  fidelity, frame-counter wraparound from `0xFFFFFF00`, host-departure
+  escalation, 25× create/destroy lifecycle). All run on the in-memory
+  loopback bus under GCC `-Werror` and clang.
 * Viewport decision gates: **37 checks** (150 viewport checks total).
 * **Real two-device validation: NOT yet performed** (requires physical
   Android devices + legally obtained ROMs). Per the task rules, no game is
@@ -295,10 +348,10 @@ Netplay works with and **without** viewport detection:
 
 ---
 
-## 8. Session controls & UI (v1)
+## 8. Session controls & UI
 
 Provided: `netplay-mode` core option (disabled/host/client); manual
-`netplay.conf` (IP/port/name/discovery/delay/grace/viewport_render);
+`netplay.conf` (IP/port/name/discovery/delay/grace/**local_port**/**max_stall_ms**/viewport_render);
 connection status + connected players + slots + RTT/jitter/degraded
 counters via `[netplay]` log lines (status transitions logged once per
 change); graceful disconnect on content unload; reset/savestate protections.
@@ -326,7 +379,7 @@ integration (environment callback or companion UI) can build on
 
 ---
 
-## 10. Known limitations (v1)
+## 10. Known limitations (v2)
 
 1. Threaded Renderer must be disabled (netplay refuses to start otherwise).
 2. Reset is not synchronized: resetting closes the session (all devices
@@ -335,14 +388,22 @@ integration (environment callback or companion UI) can build on
    loading is blocked (would guarantee desync) — same protection as the
    historical netplay.
 4. No rollback/prediction: input latency ≈ D frames; loss → neutral
-   fallback frames (counted); no NACK/retransmission yet.
-5. No desync detection/recovery (no state hashing); divergence requires
-   rejoining.
-6. Windows builds: transport is a stub (POSIX/Android only in v1).
-7. Pak/TransferPak/rumble state is local to each device and not synced;
-   games that synchronize through paks may diverge (uncommon).
+   fallback frames (counted) with a symmetric `DEGRADE`; loss resilience is
+   one repeated tag (no NACK/retransmission queue).
+5. Divergence handling is *explicit, not silent*: a late `DEGRADE` (already
+   executed with real input) or host loss beyond `host_lost_desync_us` puts
+   the session in `DESYNCHED` and stops serving — reload content on all
+   devices to play together again. There is no automatic state-hash recovery.
+6. Windows builds: transport is a stub (POSIX/Android only).
+7. Pak/TransferPak state is local to each device and not synced; games that
+   synchronize through paks may diverge (uncommon). **Rumble is
+   cross-device-suppressed**: a remote player's rumble fires on their device,
+   never on this one (`mupen_netplay_is_remote_port()` gates the
+   RD_WRITEPAK/PAK_IO_RUMBLE path).
 8. Game state during the pre-START grace window is free-running per device
    (no state sync): keep devices at equivalent screens (title/menu) before
    START for best results.
 9. Up to 4 players supported by the protocol/slots; validated target is
-   2 devices over one hotspot.
+   2 devices over one hotspot. The local input port (frontend capture,
+   default 0) is separate from the netplay slot, so a device can capture,
+   e.g., the touchscreen on frontend port 0 and have it served under slot 2.
