@@ -336,15 +336,22 @@ Netplay works with and **without** viewport detection:
   profile-verified viewport index for the local slot. Spatial ordering is
   never treated as player identity; `isolation_safe` alone is not treated
   as renderer-isolation proof.
-* **Renderer-side presentation** of that target is a separate, explicitly
-  gated step that is NOT enabled in v1 (no game has passed real-game
-  validation yet). Design notes for implementers: isolate at the
-  framebuffer→window presentation transform (source-rect zoom preserving
-  the rendered projection/scissor/depth state — not a screenshot crop),
-  keep per-player HUD (drawn inside each viewport by the game), preserve
-  aspect/resolution scaling, never alter the default path, and re-verify
-  per game before enabling. Games that cannot be safely isolated stay
-  full-screen (unsupported), per `viewport/COMPATIBILITY.md`.
+* **Renderer-side presentation** of that target is now IMPLEMENTED as an
+  explicitly gated, dormant hook in GLideN64 (`FrameBufferList::renderBuffer`).
+  When — and only when — a VERIFIED profile passes every decision gate and the
+  operator opted in, the player's viewport sub-rectangle is sampled out of the
+  game's own composited framebuffer (preserving projection / depth /
+  per-viewport HUD — NOT a screenshot crop) and expanded to the device screen
+  with aspect-preserving letterboxing. The pure geometry lives in
+  `viewport/viewport_isolation.c` (crop + letterbox, clamped, degenerate-safe,
+  unit-tested); the bridge in `netplay_glue.c` publishes the gated decision and
+  clears it otherwise. **No verified profiles ship**, so the hook is INACTIVE
+  by default and the normal full-screen path is byte-identical;
+  single-screen / unknown / dynamic layouts are never altered, and interlaced
+  output stays on the normal path. End-to-end rendering correctness
+  (VI↔texture↔window coordinate alignment, HUD, aspect on real hardware)
+  remains **NOT-YET-VERIFIED** and must be confirmed per game before any
+  profile is enabled — see `viewport/COMPATIBILITY.md`.
 
 ---
 
