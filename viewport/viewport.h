@@ -194,6 +194,14 @@ typedef struct {
 
    /* Monotonic frame counter supplied by the caller (e.g. VI frame count). */
    uint64_t  frame;
+
+   /* True when out_width/out_height are genuine VI OUTPUT PIXELS (the same
+    * space as rects[] after normalization and as vp_detection_result_t.
+    * viewports[]). When false (unknown VI size / degenerate union), the
+    * dimensions are in the fed rects' native space and MUST NOT be treated
+    * as VI pixels - the subsystem then only uses them for internal area
+    * normalization and never persists them as the game's VI reference size. */
+   bool      dims_are_vi_space;
 } vp_frame_input_t;
 
 /* ------------------------------------------------------------------ */

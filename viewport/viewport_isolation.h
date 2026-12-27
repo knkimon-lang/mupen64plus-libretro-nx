@@ -50,21 +50,72 @@ extern "C" {
 
 /* The verified viewport this device should render full-screen. Coordinates
  * and dimensions are in VI output pixels (the same space as the detection
- * result's viewports[] and netplay_viewport's npv_target_t.rect). */
+ * result's viewports[] and netplay_viewport's npv_target_t.rect).
+ *
+ * Identity fields (session_id / view_index / profile_version / generation)
+ * make the target self-describing so stale selections can be rejected and
+ * audited: a target from a previous session, game, profile revision or
+ * generation must never leak into a new context. */
 typedef struct {
    bool     active;                  /* false => renderer keeps full screen */
    int      player_slot;             /* netplay slot 0-3 (diagnostics/logging) */
+   int      view_index;              /* selected view identity: index into the
+                                      * detection result's viewports[]; -1 unknown */
+   uint32_t session_id;              /* netplay session this target belongs to */
+   uint32_t profile_version;         /* profile generation/version used */
+   uint32_t generation;              /* publisher-monotonic; stale publishes
+                                      * (generation <= last accepted) are rejected */
    int32_t  x, y, width, height;     /* viewport rect in VI output pixels */
    uint32_t vi_width, vi_height;     /* VI output dimensions (rect's space) */
 } vp_isolation_target_t;
 
 /* --- target state (bridge) ------------------------------------------------ */
 
-/* Store the target (copied). Pass active=false or NULL to clear. */
+/* Store the target (copied). Pass active=false or NULL to clear. Legacy
+ * entry point: accepts any generation (used by tests / direct callers). */
 void vpi_set_target(const vp_isolation_target_t *target);
+
+/* Stale-rejecting publish used by the netplay bridge: stores the target only
+ * when t->generation is strictly greater than the last accepted generation
+ * and t->active with valid identity/dimensions. Returns true when the target
+ * was applied. vpi_clear() resets the generation baseline. */
+bool vpi_publish(const vp_isolation_target_t *t);
+
 void vpi_clear(void);
 /* Copy the current target into *out (out->active reflects dormancy). */
 bool vpi_get_target(vp_isolation_target_t *out);
+
+/* --- renderer-side alignment preconditions (fail-safe) --------------------- */
+
+/* Why the renderer declined to isolate (diagnostics; the hot path simply
+ * keeps the normal full-screen presentation when this returns false). */
+typedef enum {
+   VPI_ALIGN_OK = 0,          /* isolation may proceed */
+   VPI_ALIGN_INACTIVE,        /* no active target */
+   VPI_ALIGN_STALE,           /* target lacks generation/dims (stale/incomplete) */
+   VPI_ALIGN_INTERLACED,      /* interlaced output: normal path only */
+   VPI_ALIGN_ORIGIN_OFFSET,   /* VI origin straddles the framebuffer (Xoffsets) */
+   VPI_ALIGN_PARTIAL_SCANOUT, /* VI scans a sub-width: spaces not comparable */
+   VPI_ALIGN_SPACE_MISMATCH   /* target VI space != current scanout VI space */
+} vpi_alignment_reason_t;
+
+/*
+ * Pure decision function used by the GLideN64 presentation hook. Isolation
+ * requires that the coordinate spaces provably align AT HOOK TIME:
+ *   - an active, fully-identified target (generation > 0, VI dims > 0);
+ *   - non-interlaced output;
+ *   - no VI origin offsets (XoffsetLeft == XoffsetRight == 0);
+ *   - full-width scanout (srcWidth == scanout VI width);
+ *   - the target's VI reference width equals the current scanout VI width
+ *     (catches stale/native-space dimensions and mid-session VI changes).
+ * Any failure => keep the ORIGINAL full-screen rendering (never guess).
+ */
+vpi_alignment_reason_t vpi_check_alignment(const vp_isolation_target_t *t,
+                                           bool interlaced,
+                                           int32_t xoff_left,
+                                           int32_t xoff_right,
+                                           int32_t src_width,
+                                           int32_t scanout_vi_width);
 
 /* --- pure geometry (unit-testable, no state, no GL) ------------------------ */
 

@@ -215,6 +215,10 @@ void ViewportDetector::endFrame(u32 viWidth, u32 viHeight)
 
    in.out_width  = haveVi ? viWidth  : (refW > 0.0f ? (u32)refW : 0u);
    in.out_height = haveVi ? viHeight : (refH > 0.0f ? (u32)refH : 0u);
+   /* Vouch for VI-space dimensions ONLY when the union mapped onto a real VI
+    * size; degenerate frames keep native-space values that downstream VI
+    * consumers (isolation bridge) must never mistake for VI pixels. */
+   in.dims_are_vi_space = haveVi;
 
    in.dlist_count       = m_dlistCount;
    in.color_image_count = (uint8_t)m_colorImageCount;

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "viewport_internal.h"
+#include "viewport_isolation.h"
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
@@ -70,6 +71,11 @@ void vp_reset(void)
    /* Per-ROM / per-reset reset: keep profiles and the enabled flag. */
    vp_ensure_init();
    vp_state_reset();
+   /* A ROM change / core reset invalidates any renderer isolation target:
+    * the previous game's viewport selection must never leak into a new
+    * game or session (§4). Structural guarantee, independent of netplay
+    * state - the bridge re-publishes only after fresh evidence. */
+   vpi_clear();
 }
 
 void vp_set_enabled(bool enabled)

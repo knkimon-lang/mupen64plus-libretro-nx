@@ -248,6 +248,144 @@ static void test_target_state(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 10. Target identity fields are copied exactly (§4)                 */
+/* ------------------------------------------------------------------ */
+static void test_target_identity_fields(void)
+{
+   vp_isolation_target_t t, out;
+   memset(&t, 0, sizeof(t));
+   t.active = true;
+   t.player_slot = 2;
+   t.view_index = 1;
+   t.session_id = 0xABCD1234u;
+   t.profile_version = 3;
+   t.generation = 9;
+   t.x = 0; t.y = 240; t.width = 640; t.height = 240;
+   t.vi_width = 640; t.vi_height = 480;
+   vpi_set_target(&t);
+   CHECK(vpi_get_target(&out) && out.active, "target active");
+   CHECK(out.player_slot == 2 && out.view_index == 1, "slot/view identity copied");
+   CHECK(out.session_id == 0xABCD1234u, "session identity copied");
+   CHECK(out.profile_version == 3, "profile version copied");
+   CHECK(out.generation == 9, "generation copied");
+   CHECK(out.x == 0 && out.y == 240 && out.width == 640 && out.height == 240,
+         "rect copied");
+   CHECK(out.vi_width == 640 && out.vi_height == 480, "VI dims copied");
+   vpi_clear();
+}
+
+/* ------------------------------------------------------------------ */
+/* 11. Stale-publish rejection (vpi_publish)                          */
+/* ------------------------------------------------------------------ */
+static void test_publish_stale_rejection(void)
+{
+   vp_isolation_target_t t;
+   memset(&t, 0, sizeof(t));
+   t.active = true;
+   t.x = 0; t.y = 0; t.width = 320; t.height = 240;
+   t.vi_width = 640; t.vi_height = 480;
+
+   /* inactive / invalid targets are never published */
+   t.active = false; t.generation = 5;
+   CHECK(!vpi_publish(&t), "inactive target rejected");
+   t.active = true;
+   t.generation = 0;
+   CHECK(!vpi_publish(&t), "generation 0 rejected");
+   t.generation = 5; t.vi_width = 0;
+   CHECK(!vpi_publish(&t), "zero VI width rejected");
+   t.vi_width = 640; t.width = 0;
+   CHECK(!vpi_publish(&t), "zero rect width rejected");
+   t.width = 320;
+
+   /* monotonic generations accepted */
+   CHECK(vpi_publish(&t), "gen 5 accepted (fresh baseline)");
+   t.generation = 5;
+   CHECK(!vpi_publish(&t), "duplicate gen 5 rejected (stale)");
+   t.generation = 4;
+   CHECK(!vpi_publish(&t), "older gen 4 rejected (stale)");
+   t.generation = 6;
+   CHECK(vpi_publish(&t), "gen 6 accepted");
+
+   /* clear resets the baseline: an old generation becomes acceptable again
+    * only after a clear (new session/ROM) */
+   vpi_clear();
+   t.generation = 1;
+   CHECK(vpi_publish(&t), "after clear, gen 1 accepted (fresh baseline)");
+   vpi_clear();
+}
+
+/* ------------------------------------------------------------------ */
+/* 12. Alignment preconditions: the hook's fail-safe decision matrix  */
+/* ------------------------------------------------------------------ */
+static vp_isolation_target_t good_target(void)
+{
+   vp_isolation_target_t t;
+   memset(&t, 0, sizeof(t));
+   t.active = true;
+   t.generation = 1;
+   t.x = 0; t.y = 0; t.width = 320; t.height = 240;
+   t.vi_width = 640; t.vi_height = 480;
+   return t;
+}
+
+static void test_alignment_matrix(void)
+{
+   vp_isolation_target_t t = good_target();
+
+   /* the happy path: non-interlaced, no offsets, full-width scanout,
+    * matching VI reference => isolation may proceed */
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 640) == VPI_ALIGN_OK,
+         "aligned target => OK");
+
+   /* inactive */
+   CHECK(vpi_check_alignment(NULL, false, 0, 0, 640, 640) == VPI_ALIGN_INACTIVE,
+         "NULL target => INACTIVE");
+   t.active = false;
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 640) == VPI_ALIGN_INACTIVE,
+         "inactive target => INACTIVE");
+   t.active = true;
+
+   /* stale / incomplete identity */
+   t.generation = 0;
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 640) == VPI_ALIGN_STALE,
+         "generation 0 => STALE");
+   t.generation = 1; t.vi_height = 0;
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 640) == VPI_ALIGN_STALE,
+         "zero VI height => STALE");
+   t.vi_height = 480; t.height = 0;
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 640) == VPI_ALIGN_STALE,
+         "zero rect height => STALE");
+   t.height = 240;
+
+   /* interlaced output never isolates */
+   CHECK(vpi_check_alignment(&t, true, 0, 0, 640, 640) == VPI_ALIGN_INTERLACED,
+         "interlaced => INTERLACED");
+
+   /* VI origin offsets => spaces not comparable */
+   CHECK(vpi_check_alignment(&t, false, 4, 0, 640, 640) == VPI_ALIGN_ORIGIN_OFFSET,
+         "XoffsetLeft => ORIGIN_OFFSET");
+   CHECK(vpi_check_alignment(&t, false, 0, 7, 640, 640) == VPI_ALIGN_ORIGIN_OFFSET,
+         "XoffsetRight => ORIGIN_OFFSET");
+
+   /* unknown scanout width */
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 0) == VPI_ALIGN_SPACE_MISMATCH,
+         "scanout width 0 => SPACE_MISMATCH");
+
+   /* partial (clipped) scanout */
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 320, 640) == VPI_ALIGN_PARTIAL_SCANOUT,
+         "src_width != vi_width => PARTIAL_SCANOUT");
+
+   /* target VI reference != current scanout (stale/native-space dims or a
+    * mid-session VI change). Note: src_width must equal scanout here so the
+    * partial-scanout check does not shadow the space-mismatch check. */
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 320, 320) == VPI_ALIGN_SPACE_MISMATCH,
+         "target vi_width(640) != scanout(320) => SPACE_MISMATCH");
+   t.vi_width = 1023; /* native-space leak scenario */
+   CHECK(vpi_check_alignment(&t, false, 0, 0, 640, 640) == VPI_ALIGN_SPACE_MISMATCH,
+         "native-space dims (1023) => SPACE_MISMATCH");
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -261,6 +399,9 @@ int main(void)
    RUN(test_degenerate_fallback);
    RUN(test_non_origin_window);
    RUN(test_target_state);
+   RUN(test_target_identity_fields);
+   RUN(test_publish_stale_rejection);
+   RUN(test_alignment_matrix);
    printf("\n=== %d checks, %d failed ===\n", g_run, g_failed);
    printf(g_failed ? "TESTS FAILED\n" : "ALL TESTS PASSED\n");
    return g_failed ? 1 : 0;

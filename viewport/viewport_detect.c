@@ -655,8 +655,10 @@ void vp_process_frame(const vp_frame_input_t *in)
    s->frame_counter++;
 
    /* Remember the output (VI) dimensions so the isolation bridge can express
-    * a viewport rect and its VI space consistently (0 => unknown). */
-   if (in->out_width > 0 && in->out_height > 0)
+    * a viewport rect and its VI space consistently (0 => unknown). Only
+    * persist dimensions the caller vouches as genuine VI space; native-space
+    * fallbacks on degenerate frames must never leak into VI references. */
+   if (in->dims_are_vi_space && in->out_width > 0 && in->out_height > 0)
    {
       s->out_width = in->out_width;
       s->out_height = in->out_height;

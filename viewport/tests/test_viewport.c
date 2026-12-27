@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../viewport.h"
+#include "../viewport_isolation.h"
 
 /* ------------------------------------------------------------------ */
 /* Minimal test harness                                                */
@@ -736,6 +737,31 @@ static void test_profile_modified_rom_md5_only(void)
    CHECK(vp_profile_find(&info) == NULL, "homebrew ROM: CRC-only rejected");
 }
 
+/* --- §4: ROM change / core reset must clear the renderer target --------- */
+
+static void test_vp_reset_clears_isolation_target(void)
+{
+   vp_isolation_target_t t, out;
+   memset(&t, 0, sizeof(t));
+   t.active = true;
+   t.generation = 7;
+   t.session_id = 0xABCDu;
+   t.x = 0; t.y = 0; t.width = 320; t.height = 240;
+   t.vi_width = 640; t.vi_height = 480;
+   CHECK(vpi_publish(&t), "target published");
+   CHECK(vpi_get_target(&out) && out.active, "target active");
+
+   vp_reset(); /* the ROM-load / core-reset path in the core */
+
+   CHECK(!vpi_get_target(&out), "vp_reset clears the isolation target");
+   CHECK(out.active == false, "cleared target reports inactive");
+
+   /* after the clear, the generation baseline is fresh: the same target can
+    * be republished for the NEW game/session (no permanent lockout) */
+   CHECK(vpi_publish(&t), "republish after reset accepted (baseline reset)");
+   vpi_clear();
+}
+
 /* ------------------------------------------------------------------ */
 /* Main                                                                */
 /* ------------------------------------------------------------------ */
@@ -768,6 +794,7 @@ int main(void)
    RUN_TEST(test_profile_status_helper);
    RUN_TEST(test_profile_revision_and_country_pin);
    RUN_TEST(test_profile_modified_rom_md5_only);
+   RUN_TEST(test_vp_reset_clears_isolation_target);
 
    printf("\n=== %d checks run, %d failed ===\n", g_tests_run, g_tests_failed);
    if (g_tests_failed == 0)

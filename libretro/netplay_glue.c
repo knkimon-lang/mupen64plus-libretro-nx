@@ -90,6 +90,10 @@ static npv_target_t  g_npv_target;
 static const char   *g_npv_last_reason = NULL;
 static int           g_npv_optin = 0;
 
+/* Publisher-monotonic generation for renderer isolation targets: bumped on
+ * every publish so vpi_publish() can reject stale/duplicate targets. */
+static uint32_t      g_npv_publish_gen = 0;
+
 /* --- logging ------------------------------------------------------------- */
 
 static void npgl_log(enum retro_log_level level, const char *fmt, ...)
@@ -228,6 +232,11 @@ static void npgl_teardown(void)
       g_np_session = NULL;
    }
    g_last_status[0] = '\0';
+   /* The session is gone: npgl_end_frame() will early-return from now on, so
+    * the periodic bridge can no longer clear the renderer target. Clear it
+    * HERE so a previous session's viewport selection can never leak into
+    * solo play, the next session, or a reloaded ROM (§4). */
+   vpi_clear();
 }
 
 void npgl_set_mode(int mode)
@@ -479,12 +488,30 @@ void npgl_update_viewport_target(void)
        memset(&iso, 0, sizeof(iso));
        iso.active = true;
        iso.player_slot = g_npv_target.player_slot;
+       iso.view_index = g_npv_target.view_index;
        iso.x = g_npv_target.rect.x;
        iso.y = g_npv_target.rect.y;
        iso.width = g_npv_target.rect.width;
        iso.height = g_npv_target.rect.height;
        vp_get_output_size(&iso.vi_width, &iso.vi_height);
-       vpi_set_target(&iso);
+       /* Session identity: queried only while actually publishing (rare). */
+       if (g_np_session)
+       {
+          np_stats_t st;
+          np_session_get_stats(g_np_session, &st);
+          iso.session_id = st.session_id;
+       }
+       const vp_profile_t *prof = vp_get_active_profile();
+       iso.profile_version = prof ? (uint32_t)prof->profile_version : 0u;
+       /* Publisher-monotonic generation: vpi_publish() rejects stale or
+        * duplicate generations, so an out-of-order target can never
+        * overwrite a newer one. */
+       iso.generation = ++g_npv_publish_gen;
+       /* Every frame either publishes a FRESH fully-identified target or
+        * clears: a failed publish (e.g. detection dims not available yet)
+        * must never leave a stale target standing. */
+       if (!vpi_publish(&iso))
+          vpi_clear();
     }
     else
     {

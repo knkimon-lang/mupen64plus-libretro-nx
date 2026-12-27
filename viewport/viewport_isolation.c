@@ -19,6 +19,10 @@
  * Dormant (active=false) until a VERIFIED profile passes every gate. */
 static vp_isolation_target_t g_target;
 
+/* Highest generation accepted by vpi_publish(); 0 after a clear. A publish
+ * with generation <= this value is stale and rejected (§4). */
+static uint32_t g_last_generation;
+
 void vpi_set_target(const vp_isolation_target_t *target)
 {
    if (!target || !target->active)
@@ -28,12 +32,32 @@ void vpi_set_target(const vp_isolation_target_t *target)
    }
    g_target = *target;
    g_target.active = true;
+   g_last_generation = target->generation;
+}
+
+bool vpi_publish(const vp_isolation_target_t *t)
+{
+   if (!t || !t->active)
+      return false;
+   /* Stale-target rejection: the publisher's generation must advance. */
+   if (t->generation == 0u || t->generation <= g_last_generation)
+      return false;
+   /* A target without valid identity/dimensions can never be applied. */
+   if (t->vi_width == 0u || t->vi_height == 0u)
+      return false;
+   if (t->width <= 0 || t->height <= 0)
+      return false;
+   g_target = *t;
+   g_target.active = true;
+   g_last_generation = t->generation;
+   return true;
 }
 
 void vpi_clear(void)
 {
    memset(&g_target, 0, sizeof(g_target));
    g_target.active = false;
+   g_last_generation = 0u;
 }
 
 bool vpi_get_target(vp_isolation_target_t *out)
@@ -42,6 +66,31 @@ bool vpi_get_target(vp_isolation_target_t *out)
       return false;
    *out = g_target;
    return g_target.active;
+}
+
+vpi_alignment_reason_t vpi_check_alignment(const vp_isolation_target_t *t,
+                                           bool interlaced,
+                                           int32_t xoff_left,
+                                           int32_t xoff_right,
+                                           int32_t src_width,
+                                           int32_t scanout_vi_width)
+{
+   if (!t || !t->active)
+      return VPI_ALIGN_INACTIVE;
+   if (t->generation == 0u || t->vi_width == 0u || t->vi_height == 0u ||
+       t->width <= 0 || t->height <= 0)
+      return VPI_ALIGN_STALE;
+   if (interlaced)
+      return VPI_ALIGN_INTERLACED;
+   if (xoff_left != 0 || xoff_right != 0)
+      return VPI_ALIGN_ORIGIN_OFFSET;
+   if (scanout_vi_width <= 0)
+      return VPI_ALIGN_SPACE_MISMATCH;
+   if (src_width != scanout_vi_width)
+      return VPI_ALIGN_PARTIAL_SCANOUT;
+   if ((int32_t)t->vi_width != scanout_vi_width)
+      return VPI_ALIGN_SPACE_MISMATCH;
+   return VPI_ALIGN_OK;
 }
 
 /* --- pure geometry --------------------------------------------------------- */

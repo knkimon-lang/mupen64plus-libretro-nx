@@ -1589,10 +1589,18 @@ void FrameBufferList::renderBuffer()
 	// (netplay_viewport) AND the operator explicitly opted in. When inactive the
 	// normal full-screen path below is byte-identical. Interlaced output
 	// (pNextBuffer != nullptr) is intentionally left on the normal path.
+	//
+	// vpi_check_alignment() re-validates the coordinate spaces AT HOOK TIME
+	// against the live registers (VI origin offsets, full-width scanout, and
+	// the target's VI reference width vs the current scanout width). Any
+	// doubt => keep the original full-screen presentation; never guess.
 	if (pNextBuffer == nullptr)
 	{
 		vp_isolation_target_t npv_iso = {};
-		if (vpi_get_target(&npv_iso) && npv_iso.active)
+		if (vpi_get_target(&npv_iso) &&
+		    vpi_check_alignment(&npv_iso, false, XoffsetLeft, XoffsetRight,
+		                        srcWidth, static_cast<s32>(rdpRes.vi_width))
+		    == VPI_ALIGN_OK)
 		{
 			int32_t iso_src[4] = { srcCoord[0], srcCoord[1], srcCoord[2], srcCoord[3] };
 			int32_t iso_dst[4] = { dstCoord[0], dstCoord[1], dstCoord[2], dstCoord[3] };
