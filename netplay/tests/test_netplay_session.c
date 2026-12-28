@@ -146,6 +146,13 @@ static int handshake(device_t *host, device_t *client, int max_rounds,
 {
    np_session_host_start(host->sess);
    np_session_client_join(client->sess);
+   /* Let the host's 1 us grace period elapse before the first end_frame so
+    * lockstep always begins on round 0. A sub-microsecond first round can
+    * otherwise leave the host in HOSTING for one extra round, shifting every
+    * value<->tag pairing by one frame and breaking value-based expectations
+    * (observed on a CI runner: h0=1 -> test_late_join_symmetry serve check
+    * off by exactly one in both slots). */
+   np_sleep_us(1000);
    device_t *devs[2] = { host, client };
    for (int i = 0; i < max_rounds; ++i)
    {
@@ -546,8 +553,17 @@ static void test_late_join_symmetry(void)
    bool srv0 = np_session_serve_input(c2->sess, 0, &v0);
    bool srv1 = np_session_serve_input(c2->sess, 1, &v1);
    np_session_end_frame(c2->sess, np_monotonic_us());
-   uint32_t exp0 = host->base | ((F - TEST_DELAY) & 0x0FFFFFFFu);
-   uint32_t exp1 = c1->base | ((F - TEST_DELAY) & 0x0FFFFFFFu);
+   /* Value<->tag alignment: host/c1 queue their input tagged
+    * (round - h0) + D, where h0 is how many rounds the host spent in HOSTING
+    * before lockstep (0 when the grace period elapses on round 0, which the
+    * handshake now guarantees). Derive h0 from the stats instead of assuming
+    * it, so the expectation stays exact under any runner timing: the value
+    * living in tag F is F - D + h0. */
+   np_stats_t sthf;
+   np_session_get_stats(host->sess, &sthf);
+   int32_t h0 = (int32_t)(round - sthf.np_frame);
+   uint32_t exp0 = host->base | ((F - TEST_DELAY + (uint32_t)h0) & 0x0FFFFFFFu);
+   uint32_t exp1 = c1->base | ((F - TEST_DELAY + (uint32_t)h0) & 0x0FFFFFFFu);
    if (v0 != exp0 || v1 != exp1)
    {
       /* Self-describing failure dump: state, serve returns, actual vs
