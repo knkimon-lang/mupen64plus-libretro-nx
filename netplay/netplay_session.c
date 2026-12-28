@@ -155,7 +155,8 @@ typedef struct {
    int       connected;         /* handshake complete */
    int       ever_joined;
    uint8_t   generation;        /* current connection generation for this slot */
-   uint32_t  joined_at_frame;   /* host side: np_frame at welcome time */
+   uint32_t  joined_at_frame;   /* np_frame at welcome (host) / first
+                                 * SYNC observation of a connected peer (client) */
    uint32_t  exec_frame;        /* peer's estimated executed frame (max tag-D / ping frame) */
    int64_t   last_seen_us;
    uint32_t  last_input_frame;  /* highest INPUT tag received from this slot */
