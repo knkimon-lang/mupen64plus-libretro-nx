@@ -586,6 +586,91 @@ static void test_late_join_symmetry(void)
    devices_reset();
 }
 
+/* Regression (late-join neutral window): a RUNNING client learns of a late
+ * joiner ONLY through the periodic SYNC. handle_sync must anchor the joiner's
+ * joined_at_frame to the client's current frame, exactly as the host does when
+ * it welcomes the player. Otherwise the client's warmup window
+ * (T < joined_at_frame + D + 1) collapses to nothing: the client enters the
+ * bounded-wait path for a joiner that has not produced its first input yet,
+ * times out, and emits a DEGRADE for a frame the host already neutralized via
+ * its own warmup window -- desyncing the host on a false "diverged history"
+ * (observed as a load-sensitive flake in test_late_join_symmetry).
+ *
+ * This test holds the joiner's INPUT so it genuinely cannot feed the session,
+ * lets an existing client learn of it via SYNC, and asserts the client applies
+ * the neutral window (no degraded frame, no desync) instead of waiting the
+ * joiner out. Deterministic: the hold removes all timing dependence. */
+static void test_late_join_client_window(void)
+{
+   devices_reset();
+   np_compat_t compat = make_compat(0xAA, TEST_BUILD);
+
+   device_t *host = device_create(0, NP_ROLE_HOST, LB_ADDR_HOST, compat, 0, 0,
+                                  LB_ADDR_HOST, 0);
+   device_t *c1 = device_create(1, NP_ROLE_CLIENT, LB_ADDR_C1, compat, 0, 0,
+                                 LB_ADDR_HOST, 1);
+
+   uint32_t round = 0;
+   CHECK(handshake(host, c1, 20, &round), "host+c1 handshake");
+   device_t *devs2[2] = { host, c1 };
+   drive_rounds(devs2, 2, &round, 20, 0); /* run to frame ~20+ */
+
+   np_stats_t st0;
+   np_session_get_stats(c1->sess, &st0);
+   const uint64_t deg_before = st0.degraded_frames;
+
+   /* Late joiner whose INPUT is held: it joins and reaches RUNNING but cannot
+    * feed host/c1 while the hold is up. c2's bus slot is 2 (creation order). */
+   device_t *c2 = device_create(2, NP_ROLE_CLIENT, LB_ADDR_C2, compat, 0, 0,
+                                 LB_ADDR_HOST, 1);
+   np_session_client_join(c2->sess);
+   lb_bus_hold(g_bus, 2, 1);
+
+   /* Pace the rounds so the host broadcasts SYNC promptly; c1 learns of c2. */
+   device_t *devs3[3] = { host, c1, c2 };
+   int learned = 0;
+   for (int k = 0; k < 30 && !learned; ++k)
+   {
+      drive_round(devs3, 3, round++, 2000);
+      np_stats_t s1;
+      np_session_get_stats(c1->sess, &s1);
+      if (s1.players_connected & (1u << 2))
+         learned = 1;
+   }
+   CHECK(learned, "c1 learned of the late joiner via SYNC");
+
+   /* c1 now knows c2 but c2's input is held: the warmup window must make c1
+    * NEUTRALIZE c2's slot, not wait it out and degrade. */
+   np_stats_t stA;
+   np_session_get_stats(c1->sess, &stA);
+   CHECK(stA.degraded_frames == deg_before,
+         "c1 applied the neutral window (no spurious degrade of the joiner)");
+   CHECK(np_session_state(c1->sess) == NP_STATE_RUNNING, "c1 still RUNNING");
+
+   /* One more frame: covers the case where c1 learned during end_frame (its
+    * first wait-for-joiner resolve lands on the next frame), and gives the
+    * host a chance to process any (buggy) DEGRADE and desync. */
+   drive_round(devs3, 3, round++, 2000);
+   np_stats_t stB;
+   np_session_get_stats(c1->sess, &stB);
+   CHECK(stB.degraded_frames == deg_before,
+         "c1 still inside the neutral window on the following frame");
+   np_stats_t stH;
+   np_session_get_stats(host->sess, &stH);
+   CHECK(!stH.desynced, "host did not desync on a false diverged history");
+   CHECK(np_session_state(host->sess) == NP_STATE_RUNNING, "host still RUNNING");
+
+   /* Release the joiner: once its input flows the session must stay healthy. */
+   lb_bus_hold(g_bus, 2, 0);
+   lb_bus_release(g_bus);
+   drive_rounds(devs3, 3, &round, 6, 0);
+   np_session_get_stats(host->sess, &stH);
+   CHECK(!stH.desynced, "host healthy after the joiner starts feeding input");
+   CHECK(np_session_state(c2->sess) == NP_STATE_RUNNING, "joiner still RUNNING");
+
+   devices_reset();
+}
+
 static void test_disconnect_handling(void)
 {
    devices_reset();
@@ -779,6 +864,7 @@ int main(void)
    RUN(test_packet_loss_neutral_fallback);
    RUN(test_reorder_buffering);
    RUN(test_late_join_symmetry);
+   RUN(test_late_join_client_window);
    RUN(test_disconnect_handling);
    RUN(test_discovery_auto_join);
    RUN(test_rtt_measurement);

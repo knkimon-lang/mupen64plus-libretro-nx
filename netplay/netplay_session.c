@@ -801,6 +801,18 @@ static void handle_sync(np_session_t *s, const np_packet_t *pkt)
       {
          p->connected = 1;
          p->ever_joined = 1;
+         /* Anchor the late-join neutral window to the frame at which we FIRST
+          * see this peer. The host stamps joined_at_frame when it welcomes a
+          * player; a running client only learns of a late joiner through the
+          * periodic SYNC, and without this anchor joined_at_frame stays 0, so
+          * the client's warmup window (T < joined_at_frame + D + 1) collapses
+          * to nothing. The client would then enter the bounded-wait path for a
+          * peer that has not produced its first input yet, time out, emit a
+          * DEGRADE for a frame the host already neutralized via its own
+          * (unrecorded) warmup window, and desync on a false "diverged
+          * history". Mirroring the host here keeps every device's neutral
+          * window aligned during a late join. */
+         p->joined_at_frame = s->np_frame;
          np_log(s, "player %d connected (gen %u)", i + 1,
                 (unsigned)slots[i].generation);
       }
