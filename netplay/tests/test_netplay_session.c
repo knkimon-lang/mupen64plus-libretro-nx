@@ -687,6 +687,234 @@ static void test_late_join_client_window(void)
    devices_reset();
 }
 
+/* --- adversarial source-binding tests (audit F1/F2) ---------------------- */
+
+/* Encode + inject one raw datagram from `src` into `to`'s receive queue. */
+static void inject_packet(device_t *to, const np_addr_t *src,
+                          const np_packet_t *pkt)
+{
+   uint8_t buf[NP_MAX_PACKET];
+   size_t len = 0;
+   if (np_packet_encode(pkt, buf, sizeof(buf), &len))
+      lb_bus_inject(g_bus, src, &to->addr, buf, len);
+}
+
+/* Drive paced rounds until c1's roster (via the host's periodic SYNC) shows
+ * the late joiner c2. SYNC fires on a real-time interval, so unpaced rounds
+ * can complete before any SYNC is emitted - the client must have LEARNED of
+ * c2 before tests that depend on c1 accepting c2's relayed inputs. */
+static int wait_c1_learns_c2(device_t *c1, device_t **devs, uint32_t *round,
+                             int max_rounds)
+{
+   for (int k = 0; k < max_rounds; ++k)
+   {
+      drive_round(devs, 3, (*round)++, 2000); /* 2 ms per device: SYNCs fire */
+      np_stats_t s;
+      np_session_get_stats(c1->sess, &s);
+      if (s.players_connected & (1u << 2))
+         return 1;
+   }
+   return 0;
+}
+
+static void test_sync_source_binding(void)
+{
+   devices_reset();
+   np_compat_t compat = make_compat(0xAA, TEST_BUILD);
+
+   device_t *host = device_create(0, NP_ROLE_HOST, LB_ADDR_HOST, compat, 0, 0,
+                                  LB_ADDR_HOST, 0);
+   device_t *c1 = device_create(1, NP_ROLE_CLIENT, LB_ADDR_C1, compat, 0, 0,
+                                 LB_ADDR_HOST, 1);
+   device_t *c2 = device_create(2, NP_ROLE_CLIENT, LB_ADDR_C2, compat, 0, 0,
+                                 LB_ADDR_HOST, 1);
+
+   uint32_t round = 0;
+   CHECK(handshake(host, c1, 20, &round), "host+c1 handshake");
+   device_t *devs2[2] = { host, c1 };
+   drive_rounds(devs2, 2, &round, 20, 0);
+   np_session_client_join(c2->sess);
+   device_t *devs3[3] = { host, c1, c2 };
+   CHECK(wait_c1_learns_c2(c1, devs3, &round, 30),
+         "c1 learned of the late joiner via SYNC");
+   drive_rounds(devs3, 3, &round, 3 * TEST_DELAY + 10, 0);
+
+   np_stats_t st;
+   np_session_get_stats(c1->sess, &st);
+   CHECK(np_session_state(c1->sess) == NP_STATE_RUNNING,
+         "c1 RUNNING before the attack");
+
+   /* Malicious SYNC: wildly divergent host_frame + progress/generation
+    * markers. Injected from a peer address (c2) and from an unregistered
+    * address (c3). Both must be ignored: SYNC is host-originated. */
+   np_sync_slot_t evil[NP_MAX_PLAYERS];
+   memset(evil, 0, sizeof(evil));
+   evil[1].connected = 1;
+   evil[2].connected = 1;
+   evil[2].generation = 77;
+   evil[2].peer_current_frame = 999999;
+   np_packet_t pkt;
+   CHECK(np_pack_sync(&pkt, st.session_id, st.np_frame + 5000, evil),
+         "pack evil sync");
+   inject_packet(c1, &LB_ADDR_C2, &pkt);
+   inject_packet(c1, &LB_ADDR_C3, &pkt);
+
+   np_session_begin_frame(c1->sess, np_monotonic_us());
+   np_session_end_frame(c1->sess, np_monotonic_us());
+   round++;
+
+   np_stats_t st2;
+   np_session_get_stats(c1->sess, &st2);
+   CHECK(np_session_state(c1->sess) == NP_STATE_RUNNING,
+         "c1 ignores SYNC from non-host sources");
+   CHECK(!st2.desynced, "c1 did not desync on spoofed divergence");
+   CHECK(st2.peer_progress_frame[2] != 999999,
+         "spoofed SYNC did not rewrite peer progress");
+   CHECK(st2.slot_generation[2] != 77,
+         "spoofed SYNC did not rewrite peer generation");
+
+   /* Legit control: same shape from the HOST address must be processed
+    * (progress marker becomes visible) without any desync. */
+   np_sync_slot_t good[NP_MAX_PLAYERS];
+   memset(good, 0, sizeof(good));
+   good[1].connected = 1;   /* mirror the host's real roster (self bit) */
+   good[1].generation = st2.slot_generation[1];
+   good[2].connected = 1;
+   good[2].generation = st2.slot_generation[2];
+   good[2].peer_current_frame = 424242;
+   np_packet_t gpkt;
+   CHECK(np_pack_sync(&gpkt, st2.session_id, st2.np_frame, good),
+         "pack legit sync");
+   inject_packet(c1, &LB_ADDR_HOST, &gpkt);
+   np_session_begin_frame(c1->sess, np_monotonic_us());
+   np_session_end_frame(c1->sess, np_monotonic_us());
+   round++;
+   np_stats_t st3;
+   np_session_get_stats(c1->sess, &st3);
+   CHECK(st3.peer_progress_frame[2] == 424242,
+         "legit host SYNC is processed (binding accepts the host)");
+   CHECK(!st3.desynced && np_session_state(c1->sess) == NP_STATE_RUNNING,
+         "c1 healthy after legit SYNC");
+
+   devices_reset();
+}
+
+static void test_degrade_source_binding(void)
+{
+   devices_reset();
+   np_compat_t compat = make_compat(0xAA, TEST_BUILD);
+
+   device_t *host = device_create(0, NP_ROLE_HOST, LB_ADDR_HOST, compat, 0, 0,
+                                  LB_ADDR_HOST, 0);
+   device_t *c1 = device_create(1, NP_ROLE_CLIENT, LB_ADDR_C1, compat, 0, 0,
+                                 LB_ADDR_HOST, 1);
+   device_t *c2 = device_create(2, NP_ROLE_CLIENT, LB_ADDR_C2, compat, 0, 0,
+                                 LB_ADDR_HOST, 1);
+
+   uint32_t round = 0;
+   CHECK(handshake(host, c1, 20, &round), "host+c1 handshake");
+   device_t *devs2[2] = { host, c1 };
+   drive_rounds(devs2, 2, &round, 20, 0);
+   np_session_client_join(c2->sess);
+   device_t *devs3[3] = { host, c1, c2 };
+   CHECK(wait_c1_learns_c2(c1, devs3, &round, 30),
+         "c1 learned of the late joiner via SYNC");
+   drive_rounds(devs3, 3, &round, 3 * TEST_DELAY + 10, 0);
+
+   np_stats_t stc;
+   np_session_get_stats(c1->sess, &stc);
+   np_stats_t sth;
+   np_session_get_stats(host->sess, &sth);
+   CHECK(np_session_state(c1->sess) == NP_STATE_RUNNING &&
+         np_session_state(host->sess) == NP_STATE_RUNNING,
+         "session healthy before the attacks");
+
+   np_packet_t pkt;
+
+   /* (a) Spoofed PAST-frame DEGRADE from a peer address into c1: without
+    *     source binding this is the diverged-history DESYNC attack. */
+   CHECK(np_pack_degrade(&pkt, stc.session_id, 0, stc.np_frame - 1,
+                         stc.slot_generation[0]), "pack spoofed degrade (a)");
+   inject_packet(c1, &LB_ADDR_C2, &pkt);
+
+   /* (b) Spoofed PAST-frame DEGRADE from an UNREGISTERED address into the
+    *     host: must be ignored (host only accepts peer notices). */
+   CHECK(np_pack_degrade(&pkt, sth.session_id, 1, sth.np_frame - 1,
+                         sth.slot_generation[1]), "pack spoofed degrade (b)");
+   inject_packet(host, &LB_ADDR_C3, &pkt);
+
+   /* (e) Malformed packet: valid DEGRADE with a corrupted payload_len field
+    *     must die in decode (length validation), never crash or desync. */
+   {
+      uint8_t raw[NP_MAX_PACKET];
+      size_t rawlen = 0;
+      np_packet_t pmal;
+      CHECK(np_pack_degrade(&pmal, stc.session_id, 0, stc.np_frame + 5,
+                            stc.slot_generation[0]), "pack malformed (e)");
+      CHECK(np_packet_encode(&pmal, raw, sizeof(raw), &rawlen),
+            "encode malformed (e)");
+      raw[12] ^= 0xFF;
+      raw[13] ^= 0xFF; /* corrupt the big-endian payload_len */
+      lb_bus_inject(g_bus, &LB_ADDR_HOST, &c1->addr, raw, rawlen);
+   }
+
+   drive_rounds(devs3, 3, &round, 2, 0); /* let everyone poll the injections */
+
+   np_stats_t stA;
+   np_session_get_stats(c1->sess, &stA);
+   np_stats_t stH;
+   np_session_get_stats(host->sess, &stH);
+   CHECK(np_session_state(c1->sess) == NP_STATE_RUNNING && !stA.desynced,
+         "c1 ignores DEGRADE from non-host sources");
+   CHECK(np_session_state(host->sess) == NP_STATE_RUNNING && !stH.desynced,
+         "host ignores DEGRADE from unregistered sources");
+   CHECK(stH.neutral_frames == sth.neutral_frames,
+         "spoofed DEGRADE neutralized nothing on the host");
+   CHECK(stA.late_degrade_events == stc.late_degrade_events,
+         "spoofed DEGRADE recorded no late events on c1");
+
+   /* (c)+(d) From the HOST address (correct source): a wrong-generation
+    *     directive for slot 2 must be REJECTED by the generation check,
+    *     while the correct-generation directive for slot 0 must APPLY.
+    *     Both target frame N+1; one manual frame proves both outcomes. */
+   np_stats_t stB;
+   np_session_get_stats(c1->sess, &stB);
+   const uint32_t N = stB.np_frame;
+
+   np_packet_t pwrong;
+   CHECK(np_pack_degrade(&pwrong, stB.session_id, 2, N + 1,
+                         (uint8_t)(stB.slot_generation[2] + 99)),
+         "pack wrong-gen degrade (c)");
+   inject_packet(c1, &LB_ADDR_HOST, &pwrong);
+
+   np_packet_t pok;
+   CHECK(np_pack_degrade(&pok, stB.session_id, 0, N + 1,
+                         stB.slot_generation[0]), "pack legit degrade (d)");
+   inject_packet(c1, &LB_ADDR_HOST, &pok);
+
+   drive_round(devs3, 3, round++, 0); /* executes frame N; polls injections */
+
+   np_session_begin_frame(c1->sess, np_monotonic_us()); /* T = N+1 */
+   np_session_submit_local_input(c1->sess, device_input(c1, N + 1));
+   uint32_t v0 = 0xDEADBEEFu, v2 = 0xDEADBEEFu;
+   np_session_serve_input(c1->sess, 0, &v0);
+   np_session_serve_input(c1->sess, 2, &v2);
+   np_session_end_frame(c1->sess, np_monotonic_us());
+
+   CHECK(v0 == 0,
+         "legit host DEGRADE directive neutralizes slot 0 at the target frame");
+   CHECK(v2 == (c2->base | ((N + 1 - TEST_DELAY) & 0x0FFFFFFFu)),
+         "wrong-generation directive rejected: slot 2 keeps real input");
+   np_stats_t stC;
+   np_session_get_stats(c1->sess, &stC);
+   CHECK(stC.degraded_frames == stB.degraded_frames,
+         "no degraded frames around the legit directive");
+   CHECK(np_session_state(c1->sess) == NP_STATE_RUNNING && !stC.desynced,
+         "c1 healthy after legit DEGRADE flow");
+
+   devices_reset();
+}
+
 static void test_disconnect_handling(void)
 {
    devices_reset();
@@ -881,6 +1109,8 @@ int main(void)
    RUN(test_reorder_buffering);
    RUN(test_late_join_symmetry);
    RUN(test_late_join_client_window);
+   RUN(test_sync_source_binding);
+   RUN(test_degrade_source_binding);
    RUN(test_disconnect_handling);
    RUN(test_discovery_auto_join);
    RUN(test_rtt_measurement);

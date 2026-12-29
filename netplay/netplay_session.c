@@ -777,7 +777,8 @@ static void handle_start(np_session_t *s, const np_packet_t *pkt)
    np_log(s, "lockstep started at frame %u", (unsigned)s->np_frame);
 }
 
-static void handle_sync(np_session_t *s, const np_packet_t *pkt)
+static void handle_sync(np_session_t *s, const np_packet_t *pkt,
+                        const np_addr_t *src)
 {
    if (s->cfg.role != NP_ROLE_CLIENT)
       return;
@@ -788,6 +789,19 @@ static void handle_sync(np_session_t *s, const np_packet_t *pkt)
       return;
 
    np_peer_t *host = &s->peers[0];
+   /* Source binding (audit F1): SYNC is host-originated by the star
+    * topology, and nothing else may mutate our roster. The host address is
+    * anchored by the first HELLO send (send_packet), i.e. it is always
+    * known before a legitimate SYNC can arrive. Without this check any
+    * party that learned the session id (sniffable on the LAN) could
+    * rewrite peer generations - starving real players' inputs of trusted
+    * packets - or force the divergence DESYNC below with a bogus
+    * host_frame. Legitimate flows are untouched: the host unicasts SYNC to
+    * each connected client, and clients never send SYNC. */
+   if (!host->has_addr ||
+       host->addr.addr_be != src->addr_be || host->addr.port != src->port)
+      return;
+
    host->last_seen_us = np_monotonic_us();
    host->connected = 1;
    s->host_reachable = 1;
@@ -930,7 +944,8 @@ static void handle_ping_pong(np_session_t *s, const np_packet_t *pkt,
    }
 }
 
-static void handle_degrade(np_session_t *s, const np_packet_t *pkt)
+static void handle_degrade(np_session_t *s, const np_packet_t *pkt,
+                           const np_addr_t *src)
 {
    uint8_t slot = 0, gen = 0;
    uint32_t frame = 0;
@@ -938,6 +953,27 @@ static void handle_degrade(np_session_t *s, const np_packet_t *pkt)
       return;
    if (slot >= NP_MAX_PLAYERS)
       return;
+
+   /* Source binding (audit F2): on a client, DEGRADE only ever arrives from
+    * the host - either the host's own notices or its relay of peer notices
+    * (star topology); on the host, only from registered peer addresses.
+    * The generation validation below still handles staleness and slot
+    * reuse. Without this check, any party that learned the session id AND
+    * a slot generation (both sniffable) could force neutralizations of
+    * arbitrary (slot, frame) pairs inside the directive window, or trigger
+    * the diverged-history DESYNC below for frames the receiver already
+    * served with real input. */
+   if (s->cfg.role == NP_ROLE_CLIENT)
+   {
+      np_peer_t *host = &s->peers[0];
+      if (!host->has_addr ||
+          host->addr.addr_be != src->addr_be || host->addr.port != src->port)
+         return;
+   }
+   else if (!peer_by_addr(s, src))
+   {
+      return; /* unregistered sender */
+   }
 
    /* Generation validation: a notice about a slot whose connection has been
     * replaced is stale. The own slot (host: slot 0) has no peer entry, so it
@@ -1067,12 +1103,12 @@ static int np_session_poll(np_session_t *s, int64_t now_us)
          case NP_MSG_WELCOME:    handle_welcome(s, &pkt); break;
          case NP_MSG_REJECT:     handle_reject(s, &pkt); break;
          case NP_MSG_START:      handle_start(s, &pkt); break;
-         case NP_MSG_SYNC:       handle_sync(s, &pkt); break;
+         case NP_MSG_SYNC:       handle_sync(s, &pkt, &src); break;
          case NP_MSG_DISCONNECT: handle_disconnect(s, &pkt, &src); break;
          case NP_MSG_PING:
          case NP_MSG_PONG:       handle_ping_pong(s, &pkt, &src, recv_us); break;
          case NP_MSG_ANNOUNCE:   handle_announce(s, &pkt, &src); break;
-         case NP_MSG_DEGRADE:    handle_degrade(s, &pkt); break;
+         case NP_MSG_DEGRADE:    handle_degrade(s, &pkt, &src); break;
          default: break;
       }
    }
