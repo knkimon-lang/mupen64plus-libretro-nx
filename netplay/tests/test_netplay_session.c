@@ -915,6 +915,128 @@ static void test_degrade_source_binding(void)
    devices_reset();
 }
 
+/* --- transport error escalation (audit F7) -------------------------------- */
+
+typedef struct {
+   int mode; /* 1 = every recv fails; 2 = first k recvs fail, then empty */
+   int k;
+   int calls;
+} err_ctx_t;
+
+static int err_send(np_transport_t *t, const uint8_t *data, size_t len,
+                    const np_addr_t *dst)
+{
+   (void)t; (void)data; (void)dst;
+   return (int)len; /* pretend the send succeeded */
+}
+
+static int err_recv(np_transport_t *t, uint8_t *buf, size_t bufcap,
+                    np_addr_t *src, int64_t *out_recv_us)
+{
+   err_ctx_t *c = (err_ctx_t *)t->ctx;
+   (void)buf; (void)bufcap; (void)src; (void)out_recv_us;
+   c->calls++;
+   if (c->mode == 2 && c->calls > c->k)
+      return 0; /* transient: healthy empty queue afterwards */
+   return -1;   /* persistent receive error */
+}
+
+static int err_mcast_join(np_transport_t *t, const char *group, uint16_t port)
+{
+   (void)t; (void)group; (void)port;
+   return 0;
+}
+
+static int err_mcast_send(np_transport_t *t, const uint8_t *data, size_t len,
+                          uint16_t port)
+{
+   (void)t; (void)data; (void)port;
+   return (int)len;
+}
+
+static void err_destroy(np_transport_t *t)
+{
+   if (!t) return;
+   free(t->ctx);
+   free(t);
+}
+
+static const np_transport_ops_t err_ops = {
+   err_send, err_recv, err_mcast_join, err_mcast_send, err_destroy, NULL
+};
+
+static np_session_t *err_host_create(int mode, int k)
+{
+   np_compat_t compat = make_compat(0xAA, TEST_BUILD);
+   err_ctx_t *c = (err_ctx_t *)calloc(1, sizeof(*c));
+   if (!c) return NULL;
+   c->mode = mode;
+   c->k = k;
+   np_transport_t *t = (np_transport_t *)calloc(1, sizeof(*t));
+   if (!t) { free(c); return NULL; }
+   t->ops = &err_ops;
+   t->ctx = c;
+
+   np_session_config_t cfg;
+   memset(&cfg, 0, sizeof(cfg));
+   cfg.role = NP_ROLE_HOST;
+   cfg.port = NP_DEFAULT_PORT;
+   cfg.delay_frames = TEST_DELAY;
+   cfg.max_stall_us = 2000;
+   cfg.grace_us = 1;
+   cfg.compat = compat;
+   snprintf(cfg.player_name, sizeof(cfg.player_name), "errhost");
+   cfg.transport = t;
+   cfg.log = NULL;
+   cfg.log_ctx = NULL;
+   return np_session_create(&cfg);
+}
+
+static void test_transport_error_escalation(void)
+{
+   /* Persistent errors: must escalate to an explicit DESYNCED, not linger
+    * looking healthy while receiving nothing. */
+   np_session_t *s = err_host_create(1, 0);
+   CHECK(s != NULL, "error-transport session created");
+   if (s)
+   {
+      np_session_host_start(s);
+      /* Drive until the escalation fires (the host starts in HOSTING and
+       * transitions inside end_frame, so gate on DESYNCED, not RUNNING). */
+      for (int i = 0; i < 200 && np_session_state(s) != NP_STATE_DESYNCED; ++i)
+      {
+         np_session_begin_frame(s, np_monotonic_us());
+         np_session_end_frame(s, np_monotonic_us());
+      }
+      np_stats_t st;
+      np_session_get_stats(s, &st);
+      CHECK(st.desynced, "persistent receive errors escalate to DESYNCED");
+      CHECK(np_session_state(s) == NP_STATE_DESYNCED,
+            "state is DESYNCED after persistent receive errors");
+      np_session_destroy(s);
+   }
+
+   /* Transient errors (5 consecutive failures, then a healthy empty queue):
+    * the streak resets, so this must NOT escalate. */
+   s = err_host_create(2, 5);
+   CHECK(s != NULL, "transient-error session created");
+   if (s)
+   {
+      np_session_host_start(s);
+      for (int i = 0; i < 300; ++i)
+      {
+         np_session_begin_frame(s, np_monotonic_us());
+         np_session_end_frame(s, np_monotonic_us());
+      }
+      np_stats_t st;
+      np_session_get_stats(s, &st);
+      CHECK(!st.desynced, "transient receive errors do not desync");
+      CHECK(np_session_state(s) == NP_STATE_RUNNING,
+            "session still RUNNING after transient receive errors");
+      np_session_destroy(s);
+   }
+}
+
 static void test_disconnect_handling(void)
 {
    devices_reset();
@@ -1111,6 +1233,7 @@ int main(void)
    RUN(test_late_join_client_window);
    RUN(test_sync_source_binding);
    RUN(test_degrade_source_binding);
+   RUN(test_transport_error_escalation);
    RUN(test_disconnect_handling);
    RUN(test_discovery_auto_join);
    RUN(test_rtt_measurement);

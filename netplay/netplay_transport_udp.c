@@ -126,7 +126,7 @@ static int udp_recv(np_transport_t *t, uint8_t *buf, size_t bufcap,
                     np_addr_t *src, int64_t *out_recv_us)
 {
    udp_ctx_t *c = (udp_ctx_t *)t->ctx;
-   if (!c || c->sockfd < 0 || !buf || bufcap < 2048)
+   if (!c || c->sockfd < 0 || !buf || bufcap < NP_TRANSPORT_MIN_RECV_BUF)
       return -1;
 
    struct sockaddr_in sa;

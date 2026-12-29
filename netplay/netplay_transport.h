@@ -39,6 +39,13 @@ typedef struct {
 
 #define NP_ADDR_NONE ((np_addr_t){0, 0})
 
+/* Audit F8 - receive-buffer contract: transport implementations MUST accept
+ * bufcaps of at least this size (the UDP transport enforces it; the
+ * in-memory loopback/test transports have no lower limit). The session
+ * layer sizes its poll buffer from this and compile-time asserts the
+ * pairing, so a silent contract mismatch can never ship again. */
+#define NP_TRANSPORT_MIN_RECV_BUF 2048
+
 typedef struct np_transport np_transport_t;
 
 typedef struct {

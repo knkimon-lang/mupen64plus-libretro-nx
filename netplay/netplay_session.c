@@ -20,7 +20,17 @@
  * defaults. */
 
 #define NP_POLL_MAX_PACKETS      64     /* bounded packets processed per poll */
+/* Must satisfy the transport recv contract (netplay_transport.h); the
+ * static assert below enforces it at compile time (audit F8). */
 #define NP_RECV_BUF              2048
+_Static_assert(NP_RECV_BUF >= NP_TRANSPORT_MIN_RECV_BUF,
+               "NP_RECV_BUF must be >= NP_TRANSPORT_MIN_RECV_BUF");
+/* Audit F7: a persistent receive error (e.g. a dead socket) must not be
+ * silently treated as "queue empty"; after this many CONSECUTIVE failures
+ * the session escalates to an explicit DESYNCED state. Any healthy poll
+ * (empty queue or delivered packet) resets the streak, so transient hiccups
+ * never escalate. */
+#define NP_RECV_ERROR_LIMIT      64
 #ifndef NP_KEEPALIVE_INTERVAL_US
 #define NP_KEEPALIVE_INTERVAL_US 1000000LL
 #endif
@@ -236,6 +246,7 @@ struct np_session {
    int        host_reachable;
    int        desynced;
    uint64_t   frames_since_degraded_log;
+   uint32_t   recv_error_streak;  /* audit F7: consecutive recv failures */
 };
 
 /* --- logging ------------------------------------------------------------ */
@@ -1078,9 +1089,27 @@ static int np_session_poll(np_session_t *s, int64_t now_us)
       int64_t recv_us = now_us;
       int n = np_recv(s->transport, buf, sizeof(buf), &src, &recv_us);
       if (n == 0)
+      {
+         s->recv_error_streak = 0; /* socket healthy; queue empty */
          break;
+      }
       if (n < 0)
+      {
+         /* Audit F7: a persistent transport error (dead/closed socket etc.)
+          * must not masquerade as "queue empty" - that would look like an
+          * idle-but-healthy session until unrelated timeouts fired. Count
+          * consecutive failures and escalate to an explicit, visible
+          * DESYNCED state. */
+         s->recv_error_streak++;
+         if (s->recv_error_streak >= NP_RECV_ERROR_LIMIT)
+         {
+            np_log(s, "transport receive failed %u times consecutively; "
+                      "ending session", (unsigned)NP_RECV_ERROR_LIMIT);
+            np_mark_desynced(s, "transport receive error");
+         }
          break;
+      }
+      s->recv_error_streak = 0; /* a packet was delivered: socket healthy */
       processed++;
 
       np_packet_t pkt;
