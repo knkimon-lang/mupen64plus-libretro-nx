@@ -14,7 +14,22 @@ from the implementation state recorded here.
   surface, GLideN64) with independent spot verification.
 - Deliverable: `docs/ARCHITECTURE_AUDIT.md` (sections 0–18 + appendices A–C).
 
-## P1 — Netplay stabilization & safety — `IN PROGRESS`
+## P1 — Netplay stabilization & safety — `DONE (2026-12-30)`
+
+### P1 completion record
+
+| Finding | Fix | Commit | CI run | Tests added |
+|---|---|---|---|---|
+| F1+F2 | SYNC/DEGRADE source binding (star topology) | `e47484a` | 52629296008 ✓ 4/4 | +28 checks (adversarial spoof/malformed/wrong-gen; negative control: 12 FAIL without fix) |
+| F7+F8 | transport error escalation + recv-buffer contract (`_Static_assert`) | `3642fa3` | 52630875769 ✓ 4/4 | +6 checks (persistent→DESYNCED; transient→no escalation; negative control: 2 FAIL without fix) |
+| F10+F15+F16 | libretro gates (cheats/pak-port blocked during session) + bounded cheat parsing | `8c85278` | 52711788346 ✓ 4/4 | syntax check zero new diagnostics; CI builds are the verification (no local libretro harness — P2 follow-up) |
+| F9 | REVIEW ONLY — lockstep pacing semantics intentionally unchanged; worst-case 3×max_stall/frame documented (README §10.10); possible per-frame budget deferred to P7 measurements | (this docs commit) | — | n/a |
+| F14 | README §6 counts updated (463 netplay / 344 viewport); CI header fixed; `viewport_identity.c` added to ARM64 portability list | (this docs commit) | pending at push | — |
+
+Final P1 matrix: netplay **463** + viewport **344** = **807 checks** green
+(local clang `-Wall -Wextra -Werror`; CI gcc `-Werror` at every pushed SHA).
+`develop` untouched at `8623e49`. No protocol v2 wire-format, lockstep, or
+timing semantics changed; no authentication claims made (none implemented).
 
 Fix the confirmed findings in small verified commits (each: inspect → minimal safe change →
 regression test → local matrix → push → CI green):

@@ -304,16 +304,19 @@ viewport_render=off
    the slot disconnected and continues with that player neutral.
 
 ### Validation status (honest)
-* Protocol/session/sync logic: **419 automated checks** pass in CI across
+* Protocol/session/sync logic: **463 automated checks** pass in CI across
   **4 suites** — `test_netplay_proto` (178, wire round-trips incl. DEGRADE +
-  roster), `test_netplay_session` (70, state machine), `test_netplay_loopback`
+  roster), `test_netplay_session` (114: state machine, lifecycle, late-join
+  symmetry + deterministic late-join regression, SYNC/DEGRADE source-binding
+  adversarial tests, transport-error escalation), `test_netplay_loopback`
   (25, multi-device integration), and `test_netplay_advanced` (146: 60-vs-30
   pacing, stall+recovery, consecutive loss, reordering, slot reuse + stale
   packet rejection, local-input-port→slot mapping, 4 slots + analog/button
   fidelity, frame-counter wraparound from `0xFFFFFF00`, host-departure
   escalation, 25× create/destroy lifecycle). All run on the in-memory
   loopback bus under GCC `-Werror` and clang.
-* Viewport decision gates: **37 checks** (150 viewport checks total).
+* Viewport decision gates: **62 checks** (344 viewport checks total:
+  detection 132, gates 62, isolation 87, identity 63).
 * **Real two-device validation: NOT yet performed** (requires physical
   Android devices + legally obtained ROMs). Per the task rules, no game is
   marked "supported" and no multiplayer/viewport-isolation success is
@@ -424,3 +427,21 @@ integration (environment callback or companion UI) can build on
    2 devices over one hotspot. The local input port (frontend capture,
    default 0) is separate from the netplay slot, so a device can capture,
    e.g., the touchscreen on frontend port 0 and have it served under slot 2.
+10. Worst-case frame stall: each remote slot may wait up to `max_stall_us`
+    for input the peer has NOT yet produced (the productive wait that paces
+    a 60 FPS host beside a 30 FPS client), so with three remote peers one
+    frame can take ~3×max_stall before falling back to NEUTRAL+DEGRADE.
+    Reviewed and intentionally kept (lockstep pacing semantics); a possible
+    per-frame total stall budget is tracked in docs/ROADMAP.md (P7).
+11. Cheat codes and controller/pak port changes are **blocked while a
+    netplay session is running** (one-time warning): input-only sync cannot
+    reconcile divergent cheat/pak states across devices, and the divergence
+    would be undetectable. Solo (offline) cheat behavior is unaffected.
+12. Persistent transport receive errors (e.g. a dead socket) escalate to an
+    explicit DESYNCED state after 64 consecutive failures instead of
+    silently looking idle; any healthy poll resets the counter, so transient
+    hiccups never escalate.
+13. SYNC and DEGRADE handling is bound to the expected source addresses
+    (star topology): clients accept them from the host only; the host
+    accepts DEGRADE from registered peers only. Spoofed or misplaced
+    notices are dropped (adversarially tested).

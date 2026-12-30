@@ -5,7 +5,7 @@
 # the viewport/split-screen detection subsystem AND the local netplay
 # subsystem (branch n64-local-netplay):
 #
-#   1. unit-tests             — viewport suites (2) + netplay suites (3).
+#   1. unit-tests             — viewport suites (4) + netplay suites (4).
 #   2. build-linux-x64        — full libretro core compile (regression check
 #                               for all integrations) + published .so.
 #   3. build-arm64-portability— aarch64-linux-gnu cross-compile of the new
@@ -146,6 +146,7 @@ jobs:
                    viewport/viewport_api.c \
                    viewport/netplay_viewport.c \
                    viewport/viewport_isolation.c \
+                   viewport/viewport_identity.c \
                    netplay/netplay_proto.c \
                    netplay/netplay_session.c \
                    netplay/netplay_transport_udp.c; do
