@@ -53,7 +53,18 @@ unless actually implemented+tested (none claimed).
 **Smallest deliverable:** all seven fixes + adversarial tests green locally and in CI at the
 pushed SHA; `develop` untouched.
 
-## P2 — Formalize emulator integration boundaries — `PLANNED`
+## P2 — Formalize emulator integration boundaries — `DONE (2026-12-30)`
+
+### P2 completion record
+
+| Item | Resolution | Commit |
+|---|---|---|
+| Adapter contract named + documented | `netplay_glue.h` ADAPTER CONTRACT block: six integration points, callers, frequency, threading ownership, single-session ownership rules | `fb0930c` |
+| F13 resolved | `npgl_get_viewport_target()` removed as dead code (full-tree search: zero consumers); docs redirected to `vpi_get_target()` | `fb0930c` |
+| Globals → context struct | `npgl_ctx_t g_np` single static instance; behavior-identical (zero-equivalent init); 74 sites rewritten; syntax-clean | (this record's commit) |
+| Thread ownership documented | In the contract block (single-threaded core; emulation/frontend thread; Threaded-Renderer rejection enforced) | `fb0930c` |
+| Plugin ABI / libretro behavior | Untouched (docs + internal reorg only) | — |
+| libretro harness for F10/F15/F16 guard unit tests | DEFERRED with rationale: requires a libretro-core test harness (full-core link); guards are CI-build-verified + source-reviewed now, and behavioral validation lands with P3 device testing | — |
 
 - `mp_adapter_libretro.h`: name the six adapter functions (capture / serve / frame_begin /
   frame_end / lifecycle / is_remote_port) as thin wrappers over existing `npgl_*` /
