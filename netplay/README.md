@@ -335,7 +335,8 @@ Netplay works with and **without** viewport detection:
   complete-screen rendering. Nothing is cropped. Netplay runs normally.
 * **Confirmed split-screen + verified profile mapping + explicit
   `viewport_render=on`** → the device computes its target viewport
-  (`npgl_get_viewport_target()`, now including the selected `view_index`):
+  (published to the renderer every frame via `vpi_publish()`; queryable
+  with `vpi_get_target()`, including the selected `view_index`):
   the live detected rect of the profile-verified viewport index for the
   local slot. Spatial ordering is never treated as player identity;
   `isolation_safe` alone is not treated as renderer-isolation proof.
@@ -379,7 +380,8 @@ change); graceful disconnect on content unload; reset/savestate protections.
 Not provided in v1 (deliberately, to avoid overwhelming users): in-game
 overlay UI, player list screens, mid-session reconfiguration. A frontend
 integration (environment callback or companion UI) can build on
-`npgl_get_viewport_target()` / `np_session_get_stats()`.
+`vpi_get_target()` (`viewport/viewport_isolation.h`) /
+`np_session_get_stats()`.
 
 ---
 

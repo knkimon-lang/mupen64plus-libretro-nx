@@ -24,6 +24,48 @@ extern "C" {
 #define NPGL_MODE_HOST     1
 #define NPGL_MODE_CLIENT   2
 
+/* ---------------------------------------------------------------------------
+ * ADAPTER CONTRACT (see docs/ROADMAP.md P2): this header is the stable
+ * boundary between the frontend/emulator side and the emulator-independent
+ * netplay core (netplay/). Exactly these integration points cross it:
+ *
+ *  1. LIFECYCLE   npgl_set_mode (core options) and npgl_on_rom_loaded /
+ *                 npgl_on_reset / npgl_shutdown - frontend thread, once per
+ *                 load/reset/unload; the glue creates, owns and destroys the
+ *                 single session instance here (socket binding happens at
+ *                 create; the transport is non-blocking by contract).
+ *  2. FRAME BEGIN npgl_begin_frame - emulation/frontend thread, once per
+ *                 frame inside retro_run BEFORE the core executes. It
+ *                 captures the local controller (via the session's
+ *                 capture_fn -> mupen_input_capture_raw), runs the BOUNDED
+ *                 pacing wait for missing remote inputs (may block up to
+ *                 max_stall_us per missing remote slot - intentional), and
+ *                 publishes the immutable per-frame served states.
+ *  3. FRAME END   npgl_end_frame - same thread, once per frame; non-blocking
+ *                 I/O + bounded housekeeping + viewport-target publish.
+ *  4. INPUT SERVE mupen_netplay_serve_input - called by the controller input
+ *                 plugin on every game controller read (several times per
+ *                 frame); never blocks, never allocates.
+ *  5. REMOTE PORT mupen_netplay_is_remote_port - same frequency as (4);
+ *                 never blocks (cross-device rumble suppression).
+ *  6. VIEWPORT    npgl_update_viewport_target - called from npgl_end_frame;
+ *                 re-evaluates the gated decision and publishes it to the
+ *                 renderer via vpi_publish()/vpi_clear() (viewport/). The
+ *                 renderer queries the published target with vpi_get_target()
+ *                 - it does NOT use this header.
+ *
+ * THREADING OWNERSHIP: the netplay core is single-threaded by design (no
+ * mutexes/atomics anywhere in netplay/ or this glue). Every function above
+ * runs on the emulation/frontend thread. Netplay requires the Threaded
+ * Renderer DISABLED (enforced in npgl_on_rom_loaded), so the GLideN64
+ * presentation hooks share that same thread. No other thread may call any
+ * function in this header while a session exists.
+ *
+ * OWNERSHIP/CLEANLINESS: the glue owns exactly one session instance;
+ * npgl_on_reset/npgl_shutdown close+destroy it and every teardown clears the
+ * published renderer target, so state can never leak across games.
+ * --------------------------------------------------------------------------- */
+
 /* Set the requested mode (from core options). Applied on next ROM load. */
 void npgl_set_mode(int mode);
 int  npgl_get_mode(void);
@@ -66,15 +108,19 @@ bool mupen_netplay_is_remote_port(int port);
 
 /* Per-device viewport targeting (decision layer only):
  *  - npgl_update_viewport_target(): re-evaluates the gated decision (called
- *    automatically at the end of every netplay frame).
- *  - npgl_get_viewport_target(): clean interface for a renderer/frontend to
- *    retrieve the current target. Returns true only when a verified,
- *    experimental per-player viewport target is active; otherwise the
- *    original full-screen rendering must be kept. The renderer-side
+ *    automatically at the end of every netplay frame) and publishes it to
+ *    the renderer via vpi_publish()/vpi_clear(). Returns true only when a
+ *    verified, experimental per-player viewport target is active; otherwise
+ *    the original full-screen rendering must be kept. The renderer-side
  *    presentation of the target rect is a separate, explicitly gated step
- *    (see viewport/README.md and viewport/COMPATIBILITY.md). */
+ *    (see viewport/README.md and viewport/COMPATIBILITY.md).
+ *
+ * NOTE (audit F13, resolved in P2): the former npgl_get_viewport_target()
+ * getter was removed as dead code - a full-tree search found zero code
+ * consumers. The renderer queries the authoritative published state through
+ * vpi_get_target() (viewport/viewport_isolation.h); frontends can do the
+ * same or use np_session_get_stats(). */
 void npgl_update_viewport_target(void);
-bool npgl_get_viewport_target(npv_target_t *out);
 
 #ifdef __cplusplus
 }

@@ -227,9 +227,13 @@ Hard rules enforced (and unit-tested, `tests/test_netplay_viewport.c`):
   (geometric rect comparison), the device falls back to full screen —
   runtime evidence wins, contested mappings never isolate.
 
-The query interface for renderers/frontends is `npgl_get_viewport_target()`
-(`libretro/netplay_glue.h`); the target now also carries the selected
-`view_index` (the exact detected view chosen — never positional guessing).
+The query interface for renderers is `vpi_get_target()`
+(`viewport/viewport_isolation.h`): the glue publishes the gated decision
+every frame via `vpi_publish()` (frontends can query the same state, or use
+`np_session_get_stats()`). The target carries the selected `view_index`
+(the exact detected view chosen — never positional guessing). The former
+`npgl_get_viewport_target()` glue getter was removed as dead code (audit
+F13, P2: full-tree search found zero consumers).
 
 ### Renderer-side presentation pipeline (implemented; DORMANT by design)
 

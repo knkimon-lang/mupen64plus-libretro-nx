@@ -562,14 +562,6 @@ void npgl_update_viewport_target(void)
     }
 }
 
-bool npgl_get_viewport_target(npv_target_t *out)
-{
-   if (!out)
-      return false;
-   *out = g_npv_target;
-   return g_npv_target.use_viewport;
-}
-
 void npgl_on_reset(void)
 {
    if (!g_np_session)
