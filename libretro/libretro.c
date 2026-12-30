@@ -2342,6 +2342,23 @@ bool retro_unserialize(const void *data, size_t size)
 //Needed to be able to detach controllers for Lylat Wars multiplayer
 //Only sets if controller struct is initialised as addon paks do.
 void retro_set_controller_port_device(unsigned in_port, unsigned device) {
+    /* Audit F10: the controller/pak layout is part of the simulated state.
+     * Changing it on one device mid-session diverges every peer (input-only
+     * sync cannot reconcile pak/state differences), so block it while a
+     * netplay session is running - the same rule the legacy netplay path
+     * enforced ("disable pak switching for netplay"). Offline behavior is
+     * untouched. */
+    if (npgl_active())
+    {
+        static int port_change_warned = 0;
+        if (!port_change_warned)
+        {
+            port_change_warned = 1;
+            if (log_cb)
+                log_cb(RETRO_LOG_WARN, "[netplay] controller port/pak change blocked during an active netplay session\n");
+        }
+        return;
+    }
     if (in_port < 4){
         switch(device)
         {
@@ -2371,16 +2388,50 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
 void retro_cheat_reset(void)
 {
+    /* Audit F15: cheats mutate simulated state; input-only netplay cannot
+     * reconcile divergent cheat states between devices, so changes are
+     * blocked while a session is running. Offline (non-netplay) cheat
+     * behavior is untouched. The warning fires once per core lifetime to
+     * avoid log spam if a frontend retries in a loop. */
+    if (npgl_active())
+    {
+        static int cheat_reset_warned = 0;
+        if (!cheat_reset_warned)
+        {
+            cheat_reset_warned = 1;
+            if (log_cb)
+                log_cb(RETRO_LOG_WARN, "[netplay] cheat reset blocked during an active netplay session\n");
+        }
+        return;
+    }
     cheat_delete_all(&g_cheat_ctx);
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
 {
+    /* Audit F15: blocked while a netplay session is running (see
+     * retro_cheat_reset). Offline cheat functionality is untouched. */
+    if (npgl_active())
+    {
+        static int cheat_set_warned = 0;
+        if (!cheat_set_warned)
+        {
+            cheat_set_warned = 1;
+            if (log_cb)
+                log_cb(RETRO_LOG_WARN, "[netplay] cheat changes blocked during an active netplay session\n");
+        }
+        return;
+    }
+
+    if (!codeLine)
+        return;
+
     char name[256];
     m64p_cheat_code mupenCode[256];
     int matchLength=0,partCount=0;
     uint32_t codeParts[256];
     int cursor;
+    int truncated=0;
 
     //Generate a name
     sprintf(name, "cheat_%u",index);
@@ -2390,9 +2441,23 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
     {
         if (ISHEXDEC){
             matchLength++;
+            if (matchLength > 16)
+            {
+                /* Audit F16: absurdly long chunk - malformed line; stop
+                 * parsing instead of overflowing the fixed buffer. */
+                truncated=1;
+                break;
+            }
         } else {
             if (matchLength){
-               char codePartS[matchLength];
+               if (partCount >= 256)
+               {
+                  /* Audit F16: capacity reached - stop instead of
+                   * overflowing codeParts[]/mupenCode[]. */
+                  truncated=1;
+                  break;
+               }
+               char codePartS[17]; /* fixed size: no VLA from untrusted input */
                strncpy(codePartS,codeLine+cursor-matchLength,matchLength);
                codePartS[matchLength]=0;
                codeParts[partCount++]=strtoul(codePartS,NULL,16);
@@ -2403,6 +2468,12 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
             break;
         }
     }
+
+    if (truncated && log_cb)
+        log_cb(RETRO_LOG_WARN, "[cheat] code line truncated at capacity (index %u)\n", index);
+
+    if (partCount < 2)
+        return; /* no complete address/value pair to apply */
 
     //Assign the parts to mupenCode
     for (cursor=0;2*cursor+1<partCount;cursor++){
