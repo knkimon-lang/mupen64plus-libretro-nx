@@ -79,26 +79,37 @@ typedef struct {
    int      viewport_render;/* experimental per-player viewport presentation */
 } npgl_conf_t;
 
-static np_session_t *g_np_session = NULL;
-static int           g_mode = NPGL_MODE_DISABLED;
-static char          g_last_status[160] = "";
-static int           g_threaded_warned = 0;
+/* Single-instance context (P2 boundary formalization): ALL glue state lives
+ * in one context struct. One core instance == one netplay session; the
+ * static instance preserves the exact previous semantics (every old
+ * initializer was zero-equivalent: NULL / NPGL_MODE_DISABLED==0 / "" / 0)
+ * while making ownership explicit and letting a future multi-session
+ * adapter instantiate per-context without restructuring call sites. */
+typedef struct {
+   np_session_t   *session;           /* owned; NULL when no session */
+   int             mode;              /* requested mode (core option) */
+   char            last_status[160];  /* previous status string (log-once) */
+   int             threaded_warned;   /* one-time Threaded-Renderer warning */
 
-/* Per-device viewport targeting decision (netplay_viewport layer). Updated
- * every frame; only consumed by future renderer/frontend integration - the
- * default rendering path is never altered by this glue. */
-static npv_target_t  g_npv_target;
-static const char   *g_npv_last_reason = NULL;
-static int           g_npv_optin = 0;
+   /* Per-device viewport targeting decision (netplay_viewport layer),
+    * updated every frame. Consumed by the decision/publish bridge below;
+    * the renderer queries the PUBLISHED state via vpi_get_target() - the
+    * default rendering path is never altered by this glue. */
+   npv_target_t    npv_target;
+   const char     *npv_last_reason;
+   int             npv_optin;
 
-/* Publisher-monotonic generation for renderer isolation targets: bumped on
- * every publish so vpi_publish() can reject stale/duplicate targets. */
-static uint32_t      g_npv_publish_gen = 0;
+   /* Publisher-monotonic generation for renderer isolation targets: bumped
+    * on every publish so vpi_publish() can reject stale/duplicate targets. */
+   uint32_t        npv_publish_gen;
 
-/* Last-seen input hash per frontend/netplay port (0-3), for the identity
- * correlator's input side. Reset on session teardown (fresh per session). */
-static uint32_t      g_npv_input_hash[4];
-static int           g_npv_input_hash_valid[4];
+   /* Last-seen input hash per frontend/netplay port (0-3), for the identity
+    * correlator's input side. Reset on session teardown (fresh per session). */
+   uint32_t        npv_input_hash[4];
+   int             npv_input_hash_valid[4];
+} npgl_ctx_t;
+
+static npgl_ctx_t g_np; /* zero-init == the previous static initializers */
 
 /* --- logging ------------------------------------------------------------- */
 
@@ -231,37 +242,37 @@ static void npgl_build_compat(np_compat_t *compat)
 
 static void npgl_teardown(void)
 {
-   if (g_np_session)
+   if (g_np.session)
    {
-      np_session_close(g_np_session, NP_DISC_USER);
-      np_session_destroy(g_np_session); /* owns + destroys the transport */
-      g_np_session = NULL;
+      np_session_close(g_np.session, NP_DISC_USER);
+      np_session_destroy(g_np.session); /* owns + destroys the transport */
+      g_np.session = NULL;
    }
-   g_last_status[0] = '\0';
+   g_np.last_status[0] = '\0';
    /* The session is gone: npgl_end_frame() will early-return from now on, so
     * the periodic bridge can no longer clear the renderer target. Clear it
     * HERE so a previous session's viewport selection can never leak into
     * solo play, the next session, or a reloaded ROM (§4). */
    vpi_clear();
    /* Identity evidence state is per-session: start clean. */
-   memset(g_npv_input_hash, 0, sizeof(g_npv_input_hash));
-   memset(g_npv_input_hash_valid, 0, sizeof(g_npv_input_hash_valid));
+   memset(g_np.npv_input_hash, 0, sizeof(g_np.npv_input_hash));
+   memset(g_np.npv_input_hash_valid, 0, sizeof(g_np.npv_input_hash_valid));
 }
 
 void npgl_set_mode(int mode)
 {
-   g_mode = mode;
+   g_np.mode = mode;
 }
 
 int npgl_get_mode(void)
 {
-   return g_mode;
+   return g_np.mode;
 }
 
 bool npgl_active(void)
 {
-   return g_np_session != NULL &&
-          np_session_state(g_np_session) == NP_STATE_RUNNING;
+   return g_np.session != NULL &&
+          np_session_state(g_np.session) == NP_STATE_RUNNING;
 }
 
 void npgl_on_rom_loaded(void)
@@ -274,7 +285,7 @@ void npgl_on_rom_loaded(void)
    np_addr_t host_addr;
    int have_host_addr = 0;
 
-   if (g_mode == NPGL_MODE_DISABLED)
+   if (g_np.mode == NPGL_MODE_DISABLED)
       return;
 
    npgl_teardown(); /* idempotent: fresh session per ROM */
@@ -284,9 +295,9 @@ void npgl_on_rom_loaded(void)
       /* v1 limitation: the bounded-delay model steps frames from the
        * frontend thread; the threaded renderer decouples emulation from it.
        * Refuse to start instead of risking desync. */
-      if (!g_threaded_warned)
+      if (!g_np.threaded_warned)
       {
-         g_threaded_warned = 1;
+         g_np.threaded_warned = 1;
          npgl_log(RETRO_LOG_ERROR,
             "netplay requires the Threaded Renderer to be DISABLED "
             "(core option). Continuing in single-player mode.\n");
@@ -295,7 +306,7 @@ void npgl_on_rom_loaded(void)
    }
 
    npgl_read_conf(&conf);
-   g_npv_optin = conf.viewport_render;
+   g_np.npv_optin = conf.viewport_render;
    npgl_build_compat(&compat);
 
    memset(&cfg, 0, sizeof(cfg));
@@ -311,7 +322,7 @@ void npgl_on_rom_loaded(void)
    cfg.log              = npgl_session_log;
    cfg.log_ctx          = NULL;
 
-   if (g_mode == NPGL_MODE_HOST)
+   if (g_np.mode == NPGL_MODE_HOST)
    {
       cfg.role = NP_ROLE_HOST;
       cfg.port = conf.host_port;
@@ -368,17 +379,17 @@ void npgl_on_rom_loaded(void)
 
    cfg.transport = transport;
 
-   g_np_session = np_session_create(&cfg);
-   if (!g_np_session)
+   g_np.session = np_session_create(&cfg);
+   if (!g_np.session)
    {
       npgl_log(RETRO_LOG_ERROR, "failed to create netplay session\n");
       np_transport_destroy(transport);
       return;
    }
 
-   if (g_mode == NPGL_MODE_HOST)
+   if (g_np.mode == NPGL_MODE_HOST)
    {
-      if (np_session_host_start(g_np_session) != 0)
+      if (np_session_host_start(g_np.session) != 0)
       {
          npgl_log(RETRO_LOG_ERROR, "host start failed\n");
          npgl_teardown();
@@ -393,7 +404,7 @@ void npgl_on_rom_loaded(void)
    }
    else
    {
-      if (np_session_client_join(g_np_session) != 0)
+      if (np_session_client_join(g_np.session) != 0)
       {
          npgl_log(RETRO_LOG_ERROR, "client join failed\n");
          npgl_teardown();
@@ -424,13 +435,13 @@ static void npgl_capture_local_input(void *ctx, int port, uint32_t *buttons)
  * session is RUNNING: 4 tiny FNV-1a hashes + compares per frame (§12). */
 static void npgl_feed_identity_inputs(void)
 {
-   if (!g_np_session ||
-       np_session_state(g_np_session) != NP_STATE_RUNNING)
+   if (!g_np.session ||
+       np_session_state(g_np.session) != NP_STATE_RUNNING)
       return;
    for (int port = 0; port < 4; ++port)
    {
       uint32_t v = 0;
-      (void)np_session_serve_input(g_np_session, port, &v);
+      (void)np_session_serve_input(g_np.session, port, &v);
       uint32_t h = 2166136261u;
       for (int b = 0; b < 4; ++b)
       {
@@ -439,10 +450,10 @@ static void npgl_feed_identity_inputs(void)
       }
       if (h == 0u)
          h = 1u;
-      if (!g_npv_input_hash_valid[port] || h != g_npv_input_hash[port])
+      if (!g_np.npv_input_hash_valid[port] || h != g_np.npv_input_hash[port])
       {
-         g_npv_input_hash[port] = h;
-         g_npv_input_hash_valid[port] = 1;
+         g_np.npv_input_hash[port] = h;
+         g_np.npv_input_hash_valid[port] = 1;
          vp_identity_input_changed(port, h);
       }
    }
@@ -450,12 +461,12 @@ static void npgl_feed_identity_inputs(void)
 
 void npgl_begin_frame(void)
 {
-   if (!g_np_session)
+   if (!g_np.session)
       return;
    /* The session captures local input (via capture_fn), runs the bounded
     * wait for remote inputs and publishes the immutable served states. It
     * is a no-op unless RUNNING, so the solo phase flows normally. */
-   np_session_begin_frame(g_np_session, np_monotonic_us());
+   np_session_begin_frame(g_np.session, np_monotonic_us());
    /* Report this frame's input changes BEFORE rendering so the identity
     * correlator sees input-then-camera causality in order. */
    npgl_feed_identity_inputs();
@@ -463,18 +474,18 @@ void npgl_begin_frame(void)
 
 void npgl_end_frame(void)
 {
-   if (!g_np_session)
+   if (!g_np.session)
       return;
 
-   np_session_end_frame(g_np_session, np_monotonic_us());
+   np_session_end_frame(g_np.session, np_monotonic_us());
 
    /* Log status transitions (cheap: string compare per frame). */
    {
       char buf[160];
-      np_session_status_string(g_np_session, buf, sizeof(buf));
-      if (strcmp(buf, g_last_status) != 0)
+      np_session_status_string(g_np.session, buf, sizeof(buf));
+      if (strcmp(buf, g_np.last_status) != 0)
       {
-         snprintf(g_last_status, sizeof(g_last_status), "%s", buf);
+         snprintf(g_np.last_status, sizeof(g_np.last_status), "%s", buf);
          npgl_log(RETRO_LOG_INFO, "%s\n", buf);
       }
    }
@@ -490,30 +501,30 @@ void npgl_update_viewport_target(void)
    npv_config_t cfg;
 
    vp_get_result(&det);
-   cfg.experimental_optin = g_npv_optin;
+   cfg.experimental_optin = g_np.npv_optin;
 
    npv_evaluate(&det,
-                np_session_state(g_np_session) == NP_STATE_RUNNING,
-                np_session_local_slot(g_np_session),
+                np_session_state(g_np.session) == NP_STATE_RUNNING,
+                np_session_local_slot(g_np.session),
                 &cfg,
                 vp_get_active_profile(),
-                &g_npv_target);
+                &g_np.npv_target);
 
-   if (g_npv_last_reason != g_npv_target.reason &&
-       (g_npv_last_reason == NULL ||
-        (g_npv_target.reason && strcmp(g_npv_last_reason, g_npv_target.reason) != 0)))
+   if (g_np.npv_last_reason != g_np.npv_target.reason &&
+       (g_np.npv_last_reason == NULL ||
+        (g_np.npv_target.reason && strcmp(g_np.npv_last_reason, g_np.npv_target.reason) != 0)))
    {
-      g_npv_last_reason = g_npv_target.reason;
-      if (g_npv_target.use_viewport)
+      g_np.npv_last_reason = g_np.npv_target.reason;
+      if (g_np.npv_target.use_viewport)
          npgl_log(RETRO_LOG_INFO,
             "viewport target: player %d viewport (%d,%d %dx%d) - %s\n",
-            g_npv_target.player_slot + 1,
-            (int)g_npv_target.rect.x, (int)g_npv_target.rect.y,
-            (int)g_npv_target.rect.width, (int)g_npv_target.rect.height,
-            g_npv_target.reason);
+            g_np.npv_target.player_slot + 1,
+            (int)g_np.npv_target.rect.x, (int)g_np.npv_target.rect.y,
+            (int)g_np.npv_target.rect.width, (int)g_np.npv_target.rect.height,
+            g_np.npv_target.reason);
       else
          npgl_log(RETRO_LOG_INFO, "viewport target: %s\n",
-                  g_npv_target.reason ? g_npv_target.reason : "?");
+                  g_np.npv_target.reason ? g_np.npv_target.reason : "?");
    }
 
     /* Renderer-side isolation bridge: publish the gated decision to the
@@ -525,23 +536,23 @@ void npgl_update_viewport_target(void)
      * dimensions so the mapping is space-consistent. Same-thread contract:
      * netplay requires the Threaded Renderer disabled, so this (emulation
      * thread) and renderBuffer run on one thread. */
-    if (g_npv_target.use_viewport)
+    if (g_np.npv_target.use_viewport)
     {
        vp_isolation_target_t iso;
        memset(&iso, 0, sizeof(iso));
        iso.active = true;
-       iso.player_slot = g_npv_target.player_slot;
-       iso.view_index = g_npv_target.view_index;
-       iso.x = g_npv_target.rect.x;
-       iso.y = g_npv_target.rect.y;
-       iso.width = g_npv_target.rect.width;
-       iso.height = g_npv_target.rect.height;
+       iso.player_slot = g_np.npv_target.player_slot;
+       iso.view_index = g_np.npv_target.view_index;
+       iso.x = g_np.npv_target.rect.x;
+       iso.y = g_np.npv_target.rect.y;
+       iso.width = g_np.npv_target.rect.width;
+       iso.height = g_np.npv_target.rect.height;
        vp_get_output_size(&iso.vi_width, &iso.vi_height);
        /* Session identity: queried only while actually publishing (rare). */
-       if (g_np_session)
+       if (g_np.session)
        {
           np_stats_t st;
-          np_session_get_stats(g_np_session, &st);
+          np_session_get_stats(g_np.session, &st);
           iso.session_id = st.session_id;
        }
        const vp_profile_t *prof = vp_get_active_profile();
@@ -549,7 +560,7 @@ void npgl_update_viewport_target(void)
        /* Publisher-monotonic generation: vpi_publish() rejects stale or
         * duplicate generations, so an out-of-order target can never
         * overwrite a newer one. */
-       iso.generation = ++g_npv_publish_gen;
+       iso.generation = ++g_np.npv_publish_gen;
        /* Every frame either publishes a FRESH fully-identified target or
         * clears: a failed publish (e.g. detection dims not available yet)
         * must never leave a stale target standing. */
@@ -564,7 +575,7 @@ void npgl_update_viewport_target(void)
 
 void npgl_on_reset(void)
 {
-   if (!g_np_session)
+   if (!g_np.session)
       return;
    npgl_log(RETRO_LOG_WARN,
             "reset is not synchronized over netplay in v1; closing the "
@@ -580,9 +591,9 @@ void npgl_shutdown(void)
 
 bool mupen_netplay_serve_input(int port, uint32_t *buttons)
 {
-   if (!g_np_session)
+   if (!g_np.session)
       return false;
-   return np_session_serve_input(g_np_session, port, buttons);
+   return np_session_serve_input(g_np.session, port, buttons);
 }
 
 /* True when netplay governs `port` AND that port belongs to a REMOTE player.
@@ -590,7 +601,7 @@ bool mupen_netplay_serve_input(int port, uint32_t *buttons)
  * player's rumble must fire on THEIR device, never on this one. */
 bool mupen_netplay_is_remote_port(int port)
 {
-   if (!g_np_session)
+   if (!g_np.session)
       return false;
-   return np_session_is_remote_port(g_np_session, port);
+   return np_session_is_remote_port(g_np.session, port);
 }
