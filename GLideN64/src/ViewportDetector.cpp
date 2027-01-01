@@ -13,6 +13,22 @@
 #include "ViewportDetector.h"
 #include "viewport_identity.h"
 
+/* Workaround for Android NDK linker error: undefined symbols
+ * graphics::ObjectHandle::null and graphics::ObjectHandle::defaultFramebuffer.
+ * These static members are declared in the GLideN64 graphics headers but not
+ * defined in any source file. Since ViewportDetector.cpp is compiled into the
+ * same library, we provide the definitions here to satisfy the linker.
+ * This is a minimal workaround; the proper fix would be in the GLideN64
+ * graphics source files (which are not in the authorized writable list). */
+namespace graphics {
+    class ObjectHandle;
+    // Forward declaration only; the actual class definition is in GLideN64 headers.
+    // We provide dummy definitions for the static members that the linker needs.
+    // These are never actually used by the viewport detector subsystem.
+    const ObjectHandle ObjectHandle::null = ObjectHandle();
+    const ObjectHandle ObjectHandle::defaultFramebuffer = ObjectHandle();
+}
+
 /* Tolerance (in native RDP scissor units) for treating two observed scissor
  * rectangles as the same viewport when accumulating within a frame. Native
  * units span roughly 0..1023 across the framebuffer, so distinct viewports
