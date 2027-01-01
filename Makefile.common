@@ -87,7 +87,6 @@ SOURCES_C = \
 	$(CORE_DIR)/src/device/rcp/mi/mi_controller.c \
 	$(CORE_DIR)/src/device/rcp/pi/pi_controller.c \
 	$(CORE_DIR)/src/device/rcp/rdp/fb.c \
-	$(CORE_DIR)/src/device/rcp/rdp/rdp_core.c \
 	$(CORE_DIR)/src/device/rcp/ri/ri_controller.c \
 	$(CORE_DIR)/src/device/rcp/rsp/rsp_core.c \
 	$(CORE_DIR)/src/device/rcp/si/si_controller.c \
@@ -281,6 +280,9 @@ SOURCES_C += $(LIBRETRO_DIR)/libretro.c \
 	$(LIBRETRO_COMM_DIR)/glsm/glsm.c
 
 
+
+
+
 SOURCES_CXX   += \
 	$(VIDEODIR_GLIDEN64)/src/Combiner.cpp                                                         \
     $(VIDEODIR_GLIDEN64)/src/CombinerKey.cpp                                                      \
@@ -324,7 +326,6 @@ SOURCES_CXX   += \
     $(VIDEODIR_GLIDEN64)/src/Graphics/Context.cpp                                                 \
     $(VIDEODIR_GLIDEN64)/src/Graphics/ColorBufferReader.cpp                                       \
     $(VIDEODIR_GLIDEN64)/src/Graphics/CombinerProgram.cpp                                         \
-    $(VIDEODIR_GLIDEN64)/src/Graphics/ObjectHandle.cpp                                            \
     $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GLFunctions.cpp                               \
     $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.cpp             \
     $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_WrappedFunctions.cpp    \
@@ -360,6 +361,7 @@ SOURCES_CXX   += \
     $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GLSL/glsl_SpecialShadersFactory.cpp           \
     $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GLSL/glsl_Utils.cpp                           \
     $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GraphicBuffer/PrivateApi/GraphicBuffer.cpp    \
+    $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GraphicBuffer/PublicApi/android_hardware_buffer_compat.cpp \
     $(VIDEODIR_GLIDEN64)/src/mupenplus/MemoryStatus_mupenplus.cpp                                 \
     $(VIDEODIR_GLIDEN64)/src/uCodes/F3D.cpp                                                       \
     $(VIDEODIR_GLIDEN64)/src/uCodes/F3DAM.cpp                                                     \
@@ -391,7 +393,7 @@ SOURCES_CXX   += \
 	$(VIDEODIR_GLIDEN64)/src/MupenPlusPluginAPI.cpp                                               \
 	$(VIDEODIR_GLIDEN64)/src/mupenplus/MupenPlusAPIImpl.cpp                                       \
 	$(ROOT_DIR)/custom/GLideN64/mupenplus/Config_mupenplus.cpp                                    \
-	$(ROOT_DIR)/custom/GLideN64/mupenplus/CommonAPIImpl_mupenplus.cpp							  \
+	$(ROOT_DIR)/custom/GLideN64/mupenplus/CommonAPIImpl_mupenplus.cpp				 		   \
 	$(VIDEODIR_GLIDEN64)/src/Log.cpp
 
 SOURCES_CXX   += \
@@ -414,13 +416,17 @@ SOURCES_CXX   += \
 	$(VIDEODIR_GLIDEN64)/src/GLideNHQ/TxUtil.cpp \
 	$(VIDEODIR_GLIDEN64)/src/RSP_LoadMatrix.cpp
 
+# Add missing ObjectHandle.cpp for static member definitions
+SOURCES_CXX   += \
+	$(VIDEODIR_GLIDEN64)/src/Graphics/ObjectHandle.cpp
+
 ifeq ($(HAVE_THR_AL), 1)
 CFLAGS      += -DHAVE_THR_AL
 CXXFLAGS    += -DHAVE_THR_AL
 ### Angrylion's renderer ###
 SOURCES_CXX += $(VIDEODIR_ANGRYLION)/parallel_al.cpp
 SOURCES_C   += $(VIDEODIR_ANGRYLION)/interface.c \
-				   $(VIDEODIR_ANGRYLION)/n64video.c
+	       $(VIDEODIR_ANGRYLION)/n64video.c
 endif
 
 SOURCES_C += \
@@ -457,25 +463,25 @@ endif
 ifeq ($(HAVE_PARALLEL_RSP), 1)
 	PARALLEL_RSP_ARCH := simd
 	SOURCES_CXX += $(RSPDIR_PARALLEL)/parallel.cpp \
-				   $(RSPDIR_PARALLEL)/rsp_disasm.cpp \
-				   $(RSPDIR_PARALLEL)/jit_allocator.cpp \
-				   $(wildcard $(RSPDIR_PARALLEL)/rsp/*.cpp) \
-				   $(wildcard $(RSPDIR_PARALLEL)/arch/$(PARALLEL_RSP_ARCH)/rsp/*.cpp)
+	       $(RSPDIR_PARALLEL)/rsp_disasm.cpp \
+	       $(RSPDIR_PARALLEL)/jit_allocator.cpp \
+	       $(wildcard $(RSPDIR_PARALLEL)/rsp/*.cpp) \
+	       $(wildcard $(RSPDIR_PARALLEL)/arch/$(PARALLEL_RSP_ARCH)/rsp/*.cpp)
 ifneq ($(DEBUG_JIT),)
 	CXXFLAGS += -DDEBUG_JIT
 	SOURCES_CXX += $(RSPDIR_PARALLEL)/debug_jit.cpp \
-				   $(RSPDIR_PARALLEL)/rsp.cpp
+	       $(RSPDIR_PARALLEL)/rsp.cpp
 	LDFLAGS += -ldl
 else
 	SOURCES_CXX += $(RSPDIR_PARALLEL)/rsp_jit.cpp
 	SOURCES_C += \
-				 $(RSPDIR_PARALLEL)/lightning/lib/jit_disasm.c \
-				 $(RSPDIR_PARALLEL)/lightning/lib/jit_memory.c \
-				 $(RSPDIR_PARALLEL)/lightning/lib/jit_names.c \
-				 $(RSPDIR_PARALLEL)/lightning/lib/jit_note.c \
-				 $(RSPDIR_PARALLEL)/lightning/lib/jit_print.c \
-				 $(RSPDIR_PARALLEL)/lightning/lib/jit_size.c \
-				 $(RSPDIR_PARALLEL)/lightning/lib/lightning.c
+	       $(RSPDIR_PARALLEL)/lightning/lib/jit_disasm.c \
+	       $(RSPDIR_PARALLEL)/lightning/lib/jit_memory.c \
+	       $(RSPDIR_PARALLEL)/lightning/lib/jit_names.c \
+	       $(RSPDIR_PARALLEL)/lightning/lib/jit_note.c \
+	       $(RSPDIR_PARALLEL)/lightning/lib/jit_print.c \
+	       $(RSPDIR_PARALLEL)/lightning/lib/jit_size.c \
+	       $(RSPDIR_PARALLEL)/lightning/lib/lightning.c
 endif
 
 	CXXFLAGS += -I$(RSPDIR_PARALLEL)/arch/$(PARALLEL_RSP_ARCH)/rsp -I$(RSPDIR_PARALLEL)/lightning/include
@@ -498,11 +504,11 @@ endif
 
 ifeq ($(HAVE_NEON),1)
 	SOURCES_CXX   += $(VIDEODIR_GLIDEN64)/src/Neon/3DMathNeon.cpp \
-						  $(VIDEODIR_GLIDEN64)/src/Neon/gSPNeon.cpp
+	       $(VIDEODIR_GLIDEN64)/src/Neon/gSPNeon.cpp
 
 	SOURCES_ASM += $(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16_neon.S \
-						$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float_neon.S \
-						$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler_neon.S
+	       $(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float_neon.S \
+	       $(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler_neon.S
 else
 	SOURCES_CXX   += $(VIDEODIR_GLIDEN64)/src/3DMath.cpp
 endif
@@ -534,7 +540,7 @@ else ifeq ($(GLES),1)
 		SOURCES_CXX += $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GraphicBuffer/GraphicBufferWrapper.cpp \
 		               $(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/GraphicBuffer/PublicApi/android_hardware_buffer_compat.cpp
 	endif
-else				   
+else			       
 	ifeq (,$(findstring win,$(platform)))
 		GLFLAGS += -DCORE
 	endif
