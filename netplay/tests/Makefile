@@ -52,8 +52,7 @@ test: $(TESTS)
 		echo "--- running $$t ---"; \
 		./$$t || fail=1; \
 	done; \
-	if [ $$fail -eq 0 ]; then echo "ALL NETPLAY TEST SUITES PASSED"; \
-	else echo "NETPLAY TESTS FAILED"; exit 1; fi
+	if [ $$fail -eq 0 ]; then echo "ALL NETPLAY TEST SUITES PASSED"; else echo "NETPLAY TESTS FAILED"; exit 1; fi
 
 clean:
 	rm -f $(TESTS) *.o
